@@ -254,6 +254,23 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 | `saved_search_results` | 收藏的搜索结果 | `user_id`、`job_id`、`result_id`、`result`（快照，≤256KB）；仅本人可见 |
 | `ai_usage` / `ai_insights` / `ai_request_limits` | AI 调用日志 / 缓存洞察 / 配额计数 | 配额只能经 `consume_ai_request()` 修改 |
 
+**展会库（Event Atlas，迁移 `20261207010000_event_atlas.sql`，前端尚未接入）。** 两层：展会本身的客观信息（与是否参加无关）和公司自己的参与记录。
+
+| 表 | 用途 |
+|---|---|
+| `event_series` / `event_editions` | 展会系列（如 Ai4）和某一届（如 Ai4 2027）。`series_key`/`edition_key` 对应搜索流水线的同名键；`event_editions.legacy_event_id` 指向迁移来源的 `events` 行 |
+| `edition_audience`、`edition_logistics` | 每届一行：规模与观众画像；场地、货运、服务商、线索采集方式 |
+| `sponsor_packages`、`edition_deadlines`、`ticket_types` | 参展/赞助档位与价格；各类截止日期；票种 |
+| `edition_exhibitors`、`edition_speakers`、`edition_sessions` | 展商与赞助商、演讲嘉宾、议程 |
+| `organizer_contacts` | 主办方对接人（挂系列或届，仅内部） |
+| `sources`、`edition_documents`、`edition_news` | 信息来源（网页或上传文件，上传文件必须 `visibility='internal'`）；资料与解析状态；动态 |
+| `edition_facts`、`edition_changes` | 每个字段值的出处与原文引用；检测到的变更与审核状态 |
+| `company_participations`、`participation_costs` | 公司与某一届的关系（watching/exhibitor/sponsor/attendee/speaker/declined/withdrawn/not_pursued，阶段 initial→completed），可选关联 `events`；费用明细 |
+| `company_watchlist` | 竞品 / 目标客户 / 伙伴标注 |
+| 视图 `atlas_missing_required` | 每届仍缺的“必有”字段（必有字段在表里允许为空，以便先存半成品） |
+
+权限：成员可读写，只有管理员能删除，worker 用 service role。
+
 遗留未用表：`event_assets`（被 `assets` 取代）、`meetings`、`follow_up_records`（线索沟通记录，代码未使用；基线曾对 anon/authenticated 开放，已由迁移 `20261109010000_lock_follow_up_records.sql` 锁定为仅 service role 可访问）。
 
 ### 6.2 权限模型（RLS）
@@ -508,6 +525,7 @@ export async function POST(request: NextRequest) {
 
 | PR | 内容 |
 |---|---|
+| — | 展会库（Event Atlas）数据表，迁移已应用到生产库 |
 | #31 | 锁定遗留表 `follow_up_records`（开启 RLS、收回公开权限）|
 | #30 | Discover 紧凑结果卡片、原地展开详情、站内活动详情页 |
 | #29 | 管理员角色（`eventra_members.role`、`is_eventra_admin`、全部所有权例外）|
