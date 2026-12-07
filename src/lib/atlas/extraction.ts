@@ -241,9 +241,17 @@ const COUNT_CONTEXT: Record<string, RegExp> = {
 /** Opening hours must state a time of day. */
 const HAS_TIME = /\d{1,2}(:\d{2})?\s*(a\.?m\.?|p\.?m\.?)|\b\d{1,2}:\d{2}\b|\b\d{1,2}h\d{0,2}\b/i
 
+const US_STATES = new Set(['alabama', 'alaska', 'arizona', 'arkansas', 'california', 'colorado', 'connecticut', 'delaware', 'florida', 'georgia', 'hawaii', 'idaho', 'illinois', 'indiana', 'iowa', 'kansas', 'kentucky', 'louisiana', 'maine', 'maryland', 'massachusetts', 'michigan', 'minnesota', 'mississippi', 'missouri', 'montana', 'nebraska', 'nevada', 'new hampshire', 'new jersey', 'new mexico', 'north carolina', 'north dakota', 'ohio', 'oklahoma', 'oregon', 'pennsylvania', 'rhode island', 'south carolina', 'south dakota', 'tennessee', 'texas', 'utah', 'vermont', 'virginia', 'west virginia', 'wisconsin', 'wyoming', 'usa', 'united states'])
+
 function factSupported(key: string, value: unknown, quoteText: string) {
     if (typeof value === 'number') return numberInQuote(value, quoteText) && (!COUNT_CONTEXT[key] || COUNT_CONTEXT[key].test(quoteText))
+    // Every audience share must be a percentage written in the quote; a list of groups is not a split.
+    if (SHARE_FIELDS.includes(key)) {
+        const shares = Object.values((value ?? {}) as Record<string, unknown>)
+        return shares.length > 0 && /%|percent/i.test(quoteText) && shares.every((v) => typeof v === 'number' && numberInQuote(v, quoteText))
+    }
     if (typeof value === 'string') {
+        if (key === 'city' && US_STATES.has(normalizeForMatch(value))) return false
         if (key === 'expo_hours' && !HAS_TIME.test(value)) return false
         if (WORDS_IN_QUOTE.has(key)) return normalizeForMatch(quoteText).includes(normalizeForMatch(value))
     }
@@ -257,27 +265,60 @@ export function dateFitsEdition(date: string, year: number | undefined) {
     return y >= year - 1 && y <= year + 1
 }
 
-export function verifyExtraction(raw: RawExtraction, documentText: string, truncated = false, invalid = 0, editionYear?: number): Extraction {
+/**
+ * A deadline must belong to this edition: within 400 days before its start (and no later than a
+ * month after it ends) when the dates are known, otherwise in the edition's own year; and its
+ * quote must not name another year's edition ("Sponsor applications for NeurIPS 2026 close").
+ */
+export function deadlineFitsEdition(due: string, quoteText: string, edition: { year?: number; start?: string | null; end?: string | null; name?: string }) {
+    if (edition.start) {
+        const day = 86_400_000
+        const start = Date.parse(edition.start), end = Date.parse(edition.end ?? edition.start), at = Date.parse(due)
+        if (at < start - 400 * day || at > end + 31 * day) return false
+    } else if (edition.year && Number(due.slice(0, 4)) !== edition.year) {
+        return false
+    }
+    return !mentionsOtherEdition(quoteText, edition)
+}
+
+/** True when the quote names the same event with a different year ("NeurIPS 2026", "NeurIPS '26"). */
+export function mentionsOtherEdition(quoteText: string, edition: { year?: number; name?: string }) {
+    const series = edition.name?.replace(/\(.*?\)/g, '').replace(/\b20\d{2}\b/g, '').trim()
+    if (!series || !edition.year || series.length < 3) return false
+    const escaped = series.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    for (const m of quoteText.matchAll(new RegExp(`${escaped}\\s*'?((?:20)?\\d{2})\\b`, 'gi'))) {
+        const y = Number(m[1].length === 2 ? `20${m[1]}` : m[1])
+        if (y !== edition.year) return true
+    }
+    return false
+}
+
+export function verifyExtraction(raw: RawExtraction, documentText: string, truncated = false, invalid = 0, editionYear?: number, target: { start?: string | null; end?: string | null; name?: string } = {}): Extraction {
     let dropped = invalid
     const keepFacts = (group: Record<string, { value: unknown; quote: string } | undefined>) => {
         const out: Record<string, ProposedFact<unknown>> = {}
         for (const [key, item] of Object.entries(group ?? {})) {
             if (!item) continue
             const located = locateQuote(item.quote, documentText)
-            if (!located || !factSupported(key, item.value, item.quote)) { dropped++; continue }
+            if (!located || !factSupported(key, item.value, item.quote) || mentionsOtherEdition(item.quote, { ...target, year: editionYear })) { dropped++; continue }
             out[key] = { value: item.value, ...located }
         }
         return out
     }
     const keepList = <T extends { quote: string }>(items: T[], check: (item: T) => boolean = () => true) => items.flatMap((item) => {
         const located = locateQuote(item.quote, documentText)
-        if (!located || !check(item)) { dropped++; return [] }
+        if (!located || !check(item) || mentionsOtherEdition(item.quote, { ...target, year: editionYear })) { dropped++; return [] }
         const { quote: _quote, ...rest } = item
         return [{ ...rest, ...located }]
     })
     const edition = keepFacts(raw.edition as Record<string, { value: unknown; quote: string }>)
+    // The edition itself must happen in its own year (a "NeurIPS 2027" page often still shows the
+    // December 2026 meeting); only the end may spill into January. Deadlines may be a year earlier.
     for (const key of ['start_date', 'end_date']) {
-        if (edition[key] && (!dateFitsEdition(String(edition[key].value), editionYear) || !dateInQuote(String(edition[key].value), edition[key].quote))) { delete edition[key]; dropped++ }
+        const value = edition[key] && String(edition[key].value)
+        const year = value ? Number(value.slice(0, 4)) : 0
+        const inYear = !editionYear || year === editionYear || (key === 'end_date' && year === editionYear + 1 && value!.slice(5, 7) === '01')
+        if (edition[key] && (!inYear || !dateInQuote(value!, edition[key].quote))) { delete edition[key]; dropped++ }
     }
     if (edition.start_date && edition.end_date && String(edition.end_date.value) < String(edition.start_date.value)) { delete edition.end_date; dropped++ }
     const passes = raw.packages.filter((p) => isAttendeePass(p.name))
@@ -289,7 +330,7 @@ export function verifyExtraction(raw: RawExtraction, documentText: string, trunc
         audience: keepFacts(raw.audience as Record<string, { value: unknown; quote: string }>),
         logistics: keepFacts(raw.logistics as Record<string, { value: unknown; quote: string }>),
         packages: keepList(packages, (p) => (p.price == null || numberInQuote(p.price, p.quote)) && (p.price == null || !!p.currency) && (!p.early_deadline || dateInQuote(p.early_deadline, p.quote))),
-        deadlines: keepList(raw.deadlines, (d) => dateFitsEdition(d.due_date, editionYear) && dateInQuote(d.due_date, d.quote)),
+        deadlines: keepList(raw.deadlines, (d) => dateFitsEdition(d.due_date, editionYear) && dateInQuote(d.due_date, d.quote) && deadlineFitsEdition(d.due_date, d.quote, { ...target, year: editionYear })),
         tickets: keepList(tickets, (t) => (t.price == null || numberInQuote(t.price, t.quote)) && (t.price == null || !!t.currency)),
         contacts: keepList(raw.contacts, (c) => !c.email || normalizeForMatch(documentText).includes(c.email.toLowerCase())),
         dropped,

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costTotals, daysUntil, editionDateLabel, editionLocationLabel, editionTiming, formatMoney, safeHttpUrl } from '../src/lib/atlas/types'
-import { EXTRACTION_JSON_SCHEMA, dateInQuote, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
+import { EXTRACTION_JSON_SCHEMA, dateInQuote, deadlineFitsEdition, mentionsOtherEdition, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
 import { nextCrawlAt, planMerge, samePlace } from '../src/lib/atlas/merge'
 import { pickSitePages } from '../src/lib/atlas/site-pages'
 import { DEFAULT_FILTERS, filterAtlas, filtersFromParams, filtersToParams, participationBucket } from '../src/lib/atlas/filter'
@@ -313,4 +313,50 @@ test('the same place written differently is not a change; month placeholders are
     assert.deepEqual(plan.changes, [])
     const moved = planMerge(state({ edition: { start_date: '2027-10-01', end_date: null, date_precision: 'month', status: 'tba', city: 'Las Vegas' } }), { ...emptyExtraction, edition: { start_date: located('2027-11-02') } })
     assert.deepEqual(moved.changes.map((c) => c.field_key), ['start_date'])
+})
+
+test('an edition happens in its own year; shares must be written percentages; a state is not a city', () => {
+    const page = '[[page 1]]\nNeurIPS 2026 · December 6-13, 2026 · ICC Sydney\nIndustries: Cybersecurity, Finance, Healthcare, Retail\n36 % C-Suite/Senior Level Executives\nSan Francisco, California'
+    const e = verifyExtraction(parseRawExtraction({
+        edition: { start_date: { value: '2026-12-06', quote: 'December 6-13, 2026' }, end_date: { value: '2026-12-13', quote: 'December 6-13, 2026' }, city: { value: 'California', quote: 'San Francisco, California' } },
+        audience: {
+            industries: { value: [{ label: 'Cybersecurity', percent: 25 }, { label: 'Finance', percent: 25 }], quote: 'Industries: Cybersecurity, Finance, Healthcare, Retail' },
+            job_levels: { value: [{ label: 'C-Suite/Senior Level Executives', percent: 36 }], quote: '36 % C-Suite/Senior Level Executives' },
+        },
+    }).raw, page, false, 0, 2027)
+    assert.deepEqual(e.edition, {})
+    assert.deepEqual(Object.keys(e.audience), ['job_levels'])
+    const spill = verifyExtraction(parseRawExtraction({ edition: { end_date: { value: '2028-01-02', quote: 'December 30, 2027 - January 2, 2028' } } }).raw, '[[page 1]]\nDecember 30, 2027 - January 2, 2028', false, 0, 2027)
+    assert.deepEqual(Object.keys(spill.edition), ['end_date'])
+})
+
+test('when the start date goes to review, the end date goes with it', () => {
+    const plan = planMerge(state({ edition: { start_date: '2027-10-01', end_date: null, date_precision: 'month', status: 'tba', city: 'Boston' } }), {
+        ...emptyExtraction,
+        edition: { start_date: located('2027-12-06'), end_date: located('2027-12-08') },
+    })
+    assert.deepEqual(plan.editionPatch, {})
+    assert.deepEqual(plan.changes.map((c) => [c.field_key, c.new_value]), [['start_date', '2027-12-06'], ['end_date', '2027-12-08']])
+})
+
+test('deadlines must belong to this edition', () => {
+    const ed = { year: 2027, start: '2027-02-23', end: '2027-02-24', name: 'Healthcare & Life Sciences AI Summit 2027' }
+    assert.equal(deadlineFitsEdition('2026-12-11', 'Register & Pay by December 11, 2026', ed), true)
+    assert.equal(deadlineFitsEdition('2025-11-01', 'Early rate until November 1, 2025', ed), false)
+    const neurips = { year: 2027, start: null, name: 'NeurIPS 2027' }
+    assert.equal(deadlineFitsEdition('2026-11-04', 'Sponsor applications for NeurIPS 2026 close November 4, 2026.', neurips), false)
+    assert.equal(deadlineFitsEdition('2027-05-15', 'Paper deadline May 15, 2027', neurips), true)
+    assert.equal(deadlineFitsEdition('2027-05-15', "Abstracts for NeurIPS '27 due May 15", neurips), true)
+    assert.equal(deadlineFitsEdition('2027-05-15', "NeurIPS '26 recap; next deadline May 15", neurips), false)
+})
+
+test('nothing is taken from a quote about another year of the same event', () => {
+    const page = '[[page 1]]\nNeurIPS 2026 — Sydney ICC Sydney · December 6–12, 2026\nNeurIPS 2027 will be announced soon'
+    const e = verifyExtraction(parseRawExtraction({
+        edition: { city: { value: 'Sydney', quote: 'NeurIPS 2026 — Sydney ICC Sydney' }, venue: { value: 'ICC Sydney', quote: 'NeurIPS 2026 — Sydney ICC Sydney' } },
+    }).raw, page, false, 0, 2027, { name: 'NeurIPS 2027' })
+    assert.deepEqual(e.edition, {})
+    assert.equal(mentionsOtherEdition('NeurIPS 2027 will be announced soon', { year: 2027, name: 'NeurIPS 2027' }), false)
+    assert.equal(mentionsOtherEdition('Ai4 2026 recap', { year: 2027, name: 'Ai4 2027' }), true)
+    assert.equal(mentionsOtherEdition('Las Vegas 2026', { year: 2027, name: 'Ai4 2027' }), false)
 })

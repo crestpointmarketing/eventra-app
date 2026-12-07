@@ -76,6 +76,19 @@ export function planMerge(current: CurrentState, x: Extraction): MergePlan {
     consider('audience', plan.audiencePatch, current.audience)
     consider('logistics', plan.logisticsPatch, current.logistics)
 
+    // If the start date needs review, the end date belongs with it: filling the end alone would pair
+    // a placeholder start with a real end.
+    const startChange = plan.changes.find((c) => c.field_key === 'start_date')
+    if (startChange && 'end_date' in plan.editionPatch) {
+        const end = x.edition.end_date!
+        delete plan.editionPatch.end_date
+        plan.facts = plan.facts.filter((f) => !(f.field_key === 'end_date' && f.current))
+        if (!sameValue(current.edition.end_date, end.value)) {
+            plan.changes.push({ field_key: 'end_date', old_value: current.edition.end_date, new_value: end.value, quote: end.quote, page: end.page, severity: 'high' })
+            plan.facts.push({ field_key: 'end_date', value: end.value, quote: end.quote, page: end.page, current: false })
+        }
+    }
+
     // Dates move together: filling only one side must still leave start <= end.
     const e = current.edition
     const start = (plan.editionPatch.start_date ?? e.start_date) as string | null

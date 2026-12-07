@@ -76,7 +76,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
             : 'The AI returned an unusable answer. Try reading the document again.', 502)
     }
     const { raw: proposals, invalid } = parseRawExtraction(raw)
-    const extraction = verifyExtraction(proposals, text.text, text.truncated, invalid, edition.year)
+    const extraction = verifyExtraction(proposals, text.text, text.truncated, invalid, edition.year, { start: edition.start_date, name: edition.name })
     const { error: saveError } = await db.from('edition_documents').update({
         parse_status: extractionIsEmpty(extraction) ? 'done' : 'review',
         parse_error: extractionIsEmpty(extraction) ? 'Nothing new could be confirmed from this document.' : null,

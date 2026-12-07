@@ -104,7 +104,7 @@ export async function crawlEdition(db: SupabaseClient, e: Claimed): Promise<Craw
     try { raw = JSON.parse(response.choices[0]?.message?.content ?? '') } catch { /* handled below */ }
     if (!raw || typeof raw !== 'object') throw new Error('The AI returned an unusable answer')
     const { raw: proposals, invalid } = parseRawExtraction(raw)
-    const extraction = verifyExtraction(proposals, text, false, invalid, e.year)
+    const extraction = verifyExtraction(proposals, text, false, invalid, e.year, { start: e.date_precision === 'exact' ? e.start_date : null, end: e.date_precision === 'exact' ? e.end_date : null, name: e.edition_name })
     const plan = planMerge(await currentState(db, e.edition_id), extraction)
     const sourceFor = (page: number | null) => (page && changed[page - 1] ? changed[page - 1].sourceId : changed[0].sourceId)
 
