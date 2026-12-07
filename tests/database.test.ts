@@ -310,3 +310,57 @@ test('the event atlas is team-only, keeps participation history and reports miss
         assert.equal((await db.query('SELECT * FROM public.event_editions')).rows.length, 0)
     } finally { await db.close() }
 })
+
+test('accepting a parsed document writes everything once, with evidence, or nothing', async () => {
+    const db = await database()
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('AIDDD') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year,date_precision,status) VALUES($1,'AIDDD 2027',2027,'tba','tba') RETURNING id", [series])).rows[0].id
+        const source = (await db.query<{ id: string }>("INSERT INTO public.sources(source_type,storage_path,visibility,title) VALUES('prospectus','x/p.pdf','internal','p.pdf') RETURNING id")).rows[0].id
+        const doc = (await db.query<{ id: string }>("INSERT INTO public.edition_documents(edition_id,source_id,doc_type,parse_status) VALUES($1,$2,'prospectus','review') RETURNING id", [edition, source])).rows[0].id
+        const payload = {
+            edition: { start_date: '2027-10-26', end_date: '2027-10-28', venue: 'Boston Marriott Copley Place' },
+            audience: { expected_attendees: 800, job_levels: { Director: 40 } },
+            logistics: { service_contractors: ['Freeman'], lead_capture_method: 'Swapcard' },
+            facts: [{ field_key: 'start_date', value: '2027-10-26', quote: 'October 26-28, 2027', page: 2 }],
+            packages: [{ name: 'Exhibitor package', package_type: 'booth', price: 14000, currency: 'USD', benefits: ['Booth', '2 passes'] }],
+            deadlines: [{ deadline_type: 'move_in', label: 'Set-up', due_date: '2027-10-26' }],
+            tickets: [{ name: 'Full pass', price: 3000, currency: 'USD' }],
+            contacts: [{ name: 'Amy Butler', role: 'exhibits', email: 'amy@example.test' }],
+        }
+        await asUser(db, outsider)
+        await assert.rejects(db.query('SELECT public.apply_atlas_document($1,$2)', [doc, payload]), /Membership required/)
+        await asUser(db, owner)
+        // A bad value rolls the whole thing back.
+        await assert.rejects(db.query('SELECT public.apply_atlas_document($1,$2)', [doc, { ...payload, deadlines: [{ deadline_type: 'not_a_type', due_date: '2027-10-26' }] }]), /check constraint/)
+        assert.equal((await db.query('SELECT * FROM public.sponsor_packages')).rows.length, 0)
+        await db.query('SELECT public.apply_atlas_document($1,$2)', [doc, payload])
+        const e = (await db.query<any>('SELECT start_date::text, end_date::text, date_precision, status, venue FROM public.event_editions WHERE id=$1', [edition])).rows[0]
+        assert.deepEqual(e, { start_date: '2027-10-26', end_date: '2027-10-28', date_precision: 'exact', status: 'announced', venue: 'Boston Marriott Copley Place' })
+        assert.equal((await db.query<any>('SELECT expected_attendees FROM public.edition_audience')).rows[0].expected_attendees, 800)
+        assert.deepEqual((await db.query<any>('SELECT service_contractors FROM public.edition_logistics')).rows[0].service_contractors, ['Freeman'])
+        assert.deepEqual((await db.query<any>('SELECT benefits FROM public.sponsor_packages')).rows[0].benefits, ['Booth', '2 passes'])
+        const fact = (await db.query<any>('SELECT source_id, page, verified_by FROM public.edition_facts')).rows[0]
+        assert.deepEqual(fact, { source_id: source, page: 2, verified_by: owner })
+        assert.equal((await db.query<any>('SELECT parse_status FROM public.edition_documents WHERE id=$1', [doc])).rows[0].parse_status, 'done')
+        // Applying twice is refused.
+        await assert.rejects(db.query('SELECT public.apply_atlas_document($1,$2)', [doc, payload]), /not waiting for review/)
+        assert.equal((await db.query('SELECT * FROM public.edition_deadlines')).rows.length, 1)
+    } finally { await db.close() }
+})
+
+test('accepting only a new start date keeps a still-valid end date', async () => {
+    const db = await database()
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('AMIA') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year,date_precision,start_date,end_date) VALUES($1,'AMIA 2027',2027,'exact','2027-11-07','2027-11-10') RETURNING id", [series])).rows[0].id
+        const source = (await db.query<{ id: string }>("INSERT INTO public.sources(source_type) VALUES('manual') RETURNING id")).rows[0].id
+        const insertDoc = async () => (await db.query<{ id: string }>("INSERT INTO public.edition_documents(edition_id,source_id,doc_type,parse_status) VALUES($1,$2,'exhibitor_manual','review') RETURNING id", [edition, source])).rows[0].id
+        await db.query('SELECT public.apply_atlas_document($1,$2)', [await insertDoc(), { edition: { start_date: '2027-11-06' } }])
+        assert.equal((await db.query<any>('SELECT end_date::text FROM public.event_editions')).rows[0].end_date, '2027-11-10')
+        await db.query('SELECT public.apply_atlas_document($1,$2)', [await insertDoc(), { edition: { start_date: '2027-11-12' } }])
+        assert.equal((await db.query<any>('SELECT end_date FROM public.event_editions')).rows[0].end_date, null)
+    } finally { await db.close() }
+})

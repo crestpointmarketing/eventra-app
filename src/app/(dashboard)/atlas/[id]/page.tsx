@@ -2,11 +2,12 @@
 
 import { use, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { AlertTriangle, ArrowLeft, CalendarDays, ExternalLink, FileText, Globe, MapPin, Pencil, User } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CalendarDays, ExternalLink, Globe, MapPin, Pencil, User } from 'lucide-react'
 import { useAtlasEdition } from '@/hooks/useAtlas'
 import { MissingBadge, ParticipationBadge, StatusBadge } from '@/components/atlas/atlas-badges'
 import { ParticipationPanel } from '@/components/atlas/participation-panel'
 import { EditionEditDialog } from '@/components/atlas/edition-edit-dialog'
+import { DocumentsSection } from '@/components/atlas/documents-section'
 import { Button } from '@/components/ui/button'
 import { formatDateOnly, localDateKey } from '@/lib/date-only'
 import {
@@ -219,14 +220,6 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
             ),
         },
         {
-            key: 'documents', title: 'Documents', filled: data.documents.length > 0,
-            node: (
-                <Section id="documents" title="Documents" count={data.documents.length}>
-                    <ul className="space-y-2 text-sm">{data.documents.map((d) => <li key={d.id} className="flex items-center gap-2"><FileText className="h-4 w-4 text-muted-foreground" />{d.title || d.source?.title || 'Document'}<span className="text-xs text-muted-foreground">{d.doc_type.replace(/_/g, ' ')} · {d.parse_status}</span></li>)}</ul>
-                </Section>
-            ),
-        },
-        {
             key: 'news', title: 'News', filled: data.news.length > 0,
             node: (
                 <Section id="news" title="News" count={data.news.length}>
@@ -306,6 +299,8 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                         </dl>
                     </Section>
 
+                    <DocumentsSection detail={data} />
+
                     {optional.filter((o) => o.filled).map((o) => <div key={o.key}>{o.node}</div>)}
 
                     <Section id="evidence" title="Sources & evidence" count={data.facts.length}>
@@ -337,7 +332,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
 
                     {empty.length > 0 && (
                         <p className="rounded-2xl border border-dashed border-border p-4 text-sm text-muted-foreground">
-                            <span className="font-medium text-foreground">Not collected yet:</span> {empty.map((o) => o.title).join(', ')}. These fill in as the official site is crawled or as you add the organizer&apos;s documents.
+                            <span className="font-medium text-foreground">Not collected yet:</span> {empty.map((o) => o.title).join(', ')}. Upload the organizer&apos;s documents above to fill them in.
                         </p>
                     )}
                 </div>

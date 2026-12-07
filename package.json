@@ -40,6 +40,7 @@
     "jspdf": "^4.0.0",
     "jspdf-autotable": "^5.0.7",
     "lucide-react": "^0.563.0",
+    "mammoth": "^1.13.1",
     "next": "^16.4.6",
     "next-themes": "^0.4.6",
     "openai": "^6.37.0",
@@ -50,6 +51,7 @@
     "recharts": "^3.8.1",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.6.0",
+    "unpdf": "^3.0.0",
     "zod": "^4.4.3",
     "zustand": "^5.0.13"
   },

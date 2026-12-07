@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costTotals, daysUntil, editionDateLabel, editionLocationLabel, editionTiming, formatMoney, safeHttpUrl } from '../src/lib/atlas/types'
+import { EXTRACTION_JSON_SCHEMA, extractionIsEmpty, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
 import { DEFAULT_FILTERS, filterAtlas, filtersFromParams, filtersToParams, participationBucket } from '../src/lib/atlas/filter'
 
 const today = '2026-12-07'
@@ -76,4 +77,94 @@ test('filters round-trip through the URL and reject junk', () => {
     assert.equal(filtersToParams(DEFAULT_FILTERS).toString(), '')
     const junk = filtersFromParams(new URLSearchParams('tab=nope&participation=hack&year=20x6&needsInfo=yes'))
     assert.deepEqual(junk, DEFAULT_FILTERS)
+})
+
+const doc = `[[page 1]]
+AIDDD Summit 2027 — Exhibitor Prospectus
+October 26–28, 2027 · Boston Marriott Copley Place
+[[page 2]]
+Exhibitor package: $14,000 including booth
+and 2 full passes. Contact Amy Butler, amy.butler@kisacoresearch.com
+Set-up: Tuesday 26 October, 1–4 PM`
+
+test('quotes must appear in the document; pages are found; line breaks are tolerated', () => {
+    assert.deepEqual(locateQuote('October 26-28, 2027', doc), { quote: 'October 26-28, 2027', page: 1 })
+    assert.deepEqual(locateQuote('$14,000 including booth and 2 full passes', doc), { quote: '$14,000 including booth and 2 full passes', page: 2 })
+    assert.equal(locateQuote('Gold sponsorship $35,000', doc), null)
+    assert.equal(locateQuote('ab', doc), null)
+    assert.equal(numberInQuote(14000, 'Exhibitor package: $14,000'), true)
+    assert.equal(numberInQuote(100, 'Exhibitor package: $1,000'), false)
+    assert.equal(numberInQuote(1200000, 'budget of $1.2M'), true)
+    assert.equal(numberInQuote(14000, 'Exhibitor package: 14 000 EUR'), true)
+    assert.equal(numberInQuote(3000, 'October 26–28, 2027'), false)
+})
+
+test('invented values are dropped and counted, real ones kept with their page', () => {
+    const { raw, invalid } = parseRawExtraction({
+        summary: 'Exhibitor prospectus.',
+        edition: { start_date: { value: '2027-10-26', quote: 'October 26–28, 2027' }, venue: { value: 'Hynes Convention Center', quote: 'Hynes Convention Center' } },
+        audience: { expected_attendees: { value: 800, quote: 'October 26–28, 2027' } },
+        packages: [
+            { name: 'Exhibitor package', package_type: 'booth', price: 14000, currency: 'USD', quote: 'Exhibitor package: $14,000 including booth' },
+            { name: 'Gold', package_type: 'sponsorship', price: 35000, currency: 'USD', quote: 'Exhibitor package: $14,000 including booth' },
+            { name: 'No currency', package_type: 'booth', price: 14000, quote: 'Exhibitor package: $14,000 including booth' },
+        ],
+        deadlines: [{ deadline_type: 'move_in', due_date: '2027-10-26', quote: 'Set-up: Tuesday 26 October, 1–4 PM' }],
+        contacts: [
+            { name: 'Amy Butler', role: 'exhibits', email: 'amy.butler@kisacoresearch.com', quote: 'Contact Amy Butler' },
+            { name: 'Amy Butler', role: 'exhibits', email: 'amy@invented.example', quote: 'Contact Amy Butler' },
+        ],
+    })
+    assert.equal(invalid, 0)
+    const e = verifyExtraction(raw, doc, false, invalid)
+    assert.deepEqual(Object.keys(e.edition), ['start_date'])
+    const inferred = verifyExtraction(parseRawExtraction({ edition: {
+        city: { value: 'Boston', quote: 'Boston Marriott Copley Place' },
+        country: { value: 'USA', quote: 'Boston Marriott Copley Place' },
+        venue_address: { value: '', quote: '' },
+        expo_hours: { value: null, quote: null },
+    } }).raw, doc)
+    assert.deepEqual(Object.keys(inferred.edition), ['city'])
+    assert.equal(inferred.dropped, 1) // only the inferred country; empty fields are simply not stated
+    assert.equal(e.edition.start_date.page, 1)
+    assert.deepEqual(e.audience, {}) // the number 800 is not in its quote
+    assert.deepEqual(e.packages.map((p) => [p.name, p.page]), [['Exhibitor package', 2]])
+    assert.equal(e.deadlines.length, 1)
+    assert.equal(e.contacts.length, 1)
+    assert.equal(e.dropped, 5)
+    assert.equal(extractionIsEmpty(e), false)
+    assert.equal(extractionIsEmpty(verifyExtraction(parseRawExtraction({}).raw, doc)), true)
+})
+
+test('malformed proposals are dropped one by one, never the whole document', () => {
+    const { raw, invalid } = parseRawExtraction({
+        summary: 'x',
+        edition: { start_date: { value: 'Oct 26', quote: 'October 26' }, venue: { value: 'Hynes', quote: 'Hynes' }, city: null },
+        audience: { job_levels: { value: [{ label: 'C-level', percent: 25 }], quote: '25% C-level' }, expected_attendees: { value: '2,500', quote: 'abc' } },
+        packages: [
+            { name: 'x', package_type: 'booth', price: -5, currency: 'USD', quote: 'abc' },
+            { name: 'Gold', package_type: 'sponsorship', price: 25000, currency: 'usd', benefits: [], quote: 'Gold Sponsor - $25,000' },
+        ],
+        contacts: [{ name: 'Jane', role: 'sales', email: 'not-an-email', quote: 'Jane Doe' }],
+        deadlines: 'not a list',
+    })
+    assert.deepEqual(Object.keys(raw.edition), ['venue'])
+    assert.deepEqual(raw.audience.job_levels?.value, { 'C-level': 25 })
+    assert.deepEqual(raw.packages.map((p) => [p.name, p.currency]), [['Gold', 'USD']])
+    assert.equal(raw.contacts.length, 0)
+    assert.equal(raw.deadlines.length, 0)
+    assert.equal(invalid, 4) // bad date, bad attendee count, negative price, bad email
+})
+
+test('the structured-output schema is strict all the way down', () => {
+    const walk = (node: any, path: string) => {
+        if (!node || typeof node !== 'object') return
+        if (node.properties) {
+            assert.equal(node.additionalProperties, false, path)
+            assert.deepEqual([...node.required].sort(), Object.keys(node.properties).sort(), path)
+            for (const [k, v] of Object.entries(node.properties)) walk(v, `${path}.${k}`)
+        }
+        if (node.items) walk(node.items, `${path}[]`)
+    }
+    walk(EXTRACTION_JSON_SCHEMA, 'root')
 })
