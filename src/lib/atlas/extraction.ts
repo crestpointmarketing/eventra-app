@@ -63,7 +63,8 @@ function tidy(value: unknown): unknown {
 /** The model returns shares as [{label, percent}] (strict schemas cannot have free keys); store them as a map. */
 function sharesToMap(value: unknown) {
     if (!Array.isArray(value)) return value
-    const pairs = value.filter((x): x is { label: string; percent: number } => !!x && typeof x === 'object' && typeof (x as { label?: unknown }).label === 'string')
+    // A listed audience group without a stated share comes back as 0%: that is no figure at all.
+    const pairs = value.filter((x): x is { label: string; percent: number } => !!x && typeof x === 'object' && typeof (x as { label?: unknown }).label === 'string' && typeof (x as { percent?: unknown }).percent === 'number' && (x as { percent: number }).percent > 0)
     return pairs.length ? Object.fromEntries(pairs.map((x) => [x.label, x.percent])) : null
 }
 
@@ -208,7 +209,8 @@ export function dateInQuote(date: string, quoteText: string) {
 
 /** Attendee passes sometimes arrive labelled as packages; they belong with tickets. */
 export function isAttendeePass(name: string) {
-    return /\b(pass(es)?|ticket|admission|delegate|registration)\b/i.test(name) && !/\b(sponsor\w*|exhibit\w*|booth|stand|table ?top|partner\w*)\b/i.test(name)
+    return /\b(pass(es)?|ticket|admission|delegate|registration|early[- ]?bird|regular (price|rate)|standard (price|rate)|full (price|rate)|on-?site (price|rate)|student)\b/i.test(name)
+        && !/\b(sponsor\w*|exhibit\w*|booth|stand|table ?top|partner\w*)\b/i.test(name)
 }
 
 /** The digits of a number must appear in its quote ("$14,000" for 14000), so a price cannot be invented. */
@@ -226,7 +228,27 @@ export function numberInQuote(value: number, quoteText: string) {
 }
 
 /** Names and places must be written in their quote, so "USA" cannot be inferred from "Austin, Texas". */
-const WORDS_IN_QUOTE = new Set(['city', 'country', 'venue', 'venue_address', 'warehouse_address', 'venue_shipping_address', 'lead_capture_method'])
+const WORDS_IN_QUOTE = new Set(['city', 'country', 'venue', 'venue_address', 'warehouse_address', 'venue_shipping_address', 'lead_capture_method', 'expo_hours', 'shipping_notes', 'booth_inclusions', 'hotel_notes', 'venue_rules'])
+
+/** A count must sit next to words naming what it counts: "50+ leading experts" is not 50 exhibitors. */
+const COUNT_CONTEXT: Record<string, RegExp> = {
+    expected_attendees: /attend|delegate|participant|visitor|people|professional|leader|executive|pioneer|engineer|guest|registrant|decision|innovator|member|audience/i,
+    exhibitor_count: /exhibit|sponsor|vendor|booth|stand|compan|brand|partner|solution provider/i,
+    speaker_count: /speaker|presenter|panelist|keynote/i,
+    track_count: /track|stage|stream|theatre|theater/i,
+}
+
+/** Opening hours must state a time of day. */
+const HAS_TIME = /\d{1,2}(:\d{2})?\s*(a\.?m\.?|p\.?m\.?)|\b\d{1,2}:\d{2}\b|\b\d{1,2}h\d{0,2}\b/i
+
+function factSupported(key: string, value: unknown, quoteText: string) {
+    if (typeof value === 'number') return numberInQuote(value, quoteText) && (!COUNT_CONTEXT[key] || COUNT_CONTEXT[key].test(quoteText))
+    if (typeof value === 'string') {
+        if (key === 'expo_hours' && !HAS_TIME.test(value)) return false
+        if (WORDS_IN_QUOTE.has(key)) return normalizeForMatch(quoteText).includes(normalizeForMatch(value))
+    }
+    return true
+}
 
 /** Dates for an edition must fall near its year; anything else describes another edition. */
 export function dateFitsEdition(date: string, year: number | undefined) {
@@ -242,8 +264,7 @@ export function verifyExtraction(raw: RawExtraction, documentText: string, trunc
         for (const [key, item] of Object.entries(group ?? {})) {
             if (!item) continue
             const located = locateQuote(item.quote, documentText)
-            const wordsMissing = typeof item.value === 'string' && WORDS_IN_QUOTE.has(key) && !normalizeForMatch(item.quote).includes(normalizeForMatch(item.value))
-            if (!located || wordsMissing || (typeof item.value === 'number' && !numberInQuote(item.value, item.quote))) { dropped++; continue }
+            if (!located || !factSupported(key, item.value, item.quote)) { dropped++; continue }
             out[key] = { value: item.value, ...located }
         }
         return out

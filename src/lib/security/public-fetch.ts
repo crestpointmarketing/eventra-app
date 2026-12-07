@@ -16,8 +16,11 @@ export function validatePublicUrl(input: string): URL {
     return url
 }
 
-/** DNS pinned per hop, bounded body, redirects and total deadline. */
-export async function fetchPublicText(input: string, deadline = Date.now() + 8000, hops = 0): Promise<{ url: string; text: string; status: number }> {
+/**
+ * DNS pinned per hop, bounded body, redirects and total deadline. By default a body over 512KB is
+ * an error; with `truncateAt` the first that many bytes are kept instead (large event home pages).
+ */
+export async function fetchPublicText(input: string, deadline = Date.now() + 8000, hops = 0, options: { truncateAt?: number } = {}): Promise<{ url: string; text: string; status: number; truncated?: boolean }> {
     if (hops > 3 || Date.now() >= deadline) throw new Error('URL fetch limit reached')
     const url = validatePublicUrl(input)
     const hostname = url.hostname.replace(/^\[|\]$/g, '')
@@ -27,7 +30,7 @@ export async function fetchPublicText(input: string, deadline = Date.now() + 800
     ])
     if (!addresses.length || addresses.some(a => !isPublicAddress(a.address))) throw new Error('Non-public address rejected')
     const pinned = addresses[0]
-    const result = await new Promise<{ status: number; location?: string; text: string }>((resolve, reject) => {
+    const result = await new Promise<{ status: number; location?: string; text: string; truncated?: boolean }>((resolve, reject) => {
         const transport = url.protocol === 'https:' ? https : http
         const req = transport.get(url, {
             headers: { 'User-Agent': 'Eventra/1.0', 'Accept-Encoding': 'identity', Accept: 'text/html,text/plain' },
@@ -39,7 +42,13 @@ export async function fetchPublicText(input: string, deadline = Date.now() + 800
             const chunks: Buffer[] = []; let size = 0
             res.on('data', (chunk: Buffer) => {
                 size += chunk.length
-                if (size > 512 * 1024) { req.destroy(new Error('Response too large')); return }
+                if (options.truncateAt && size > options.truncateAt) {
+                    chunks.push(chunk.subarray(0, chunk.length - (size - options.truncateAt)))
+                    res.removeAllListeners('data'); res.removeAllListeners('end')
+                    resolve({ status: res.statusCode ?? 502, text: Buffer.concat(chunks).toString('utf8'), truncated: true })
+                    req.destroy(); return
+                }
+                if (!options.truncateAt && size > 512 * 1024) { req.destroy(new Error('Response too large')); return }
                 chunks.push(chunk)
             })
             res.on('error', reject)
@@ -49,6 +58,6 @@ export async function fetchPublicText(input: string, deadline = Date.now() + 800
         req.on('error', reject)
         req.on('close', () => clearTimeout(timer))
     })
-    if (result.location) return fetchPublicText(new URL(result.location, url).href, deadline, hops + 1)
-    return { url: url.href, text: result.text, status: result.status }
+    if (result.location) return fetchPublicText(new URL(result.location, url).href, deadline, hops + 1, options)
+    return { url: url.href, text: result.text, status: result.status, truncated: result.truncated }
 }

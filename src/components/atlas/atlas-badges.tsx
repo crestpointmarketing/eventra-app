@@ -49,6 +49,11 @@ export function StatusBadge({ status }: { status: EditionStatus | null }) {
     return <span className={cn(pill, tone)}>{STATUS_LABELS[status]}</span>
 }
 
+export function ReviewBadge({ count }: { count: number }) {
+    if (!count) return null
+    return <span className={cn(pill, 'bg-indigo-50 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200')} title="Detected changes or parsed documents waiting for review">{count} to review</span>
+}
+
 export function MissingBadge({ count }: { count: number }) {
     if (!count) return null
     return (

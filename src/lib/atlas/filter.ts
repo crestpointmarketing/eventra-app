@@ -10,14 +10,16 @@ export interface AtlasFilterState {
     participation: ParticipationFilter
     year: string
     needsInfo: boolean
+    toReview: boolean
 }
 
-export const DEFAULT_FILTERS: AtlasFilterState = { tab: 'upcoming', q: '', category: 'all', participation: 'all', year: 'all', needsInfo: false }
+export const DEFAULT_FILTERS: AtlasFilterState = { tab: 'upcoming', q: '', category: 'all', participation: 'all', year: 'all', needsInfo: false, toReview: false }
 
 interface Row extends Pick<AtlasEdition, 'name' | 'year' | 'start_date' | 'end_date' | 'date_precision' | 'status' | 'city' | 'country' | 'venue'> {
     series: { name: string; organizer: string | null; categories: string[] } | null
     participation: { participation_type: ParticipationType; stage: ParticipationStage } | null
     missing: string[]
+    toReview?: number
 }
 
 export function participationBucket(p: Row['participation']): Exclude<ParticipationFilter, 'all'> {
@@ -37,6 +39,7 @@ export function matchesFilters(row: Row, f: AtlasFilterState) {
     if (f.participation !== 'all' && participationBucket(row.participation) !== f.participation) return false
     if (f.year !== 'all' && String(row.year) !== f.year) return false
     if (f.needsInfo && row.missing.length === 0) return false
+    if (f.toReview && !row.toReview) return false
     const terms = normalize(f.q).split(/\s+/).filter(Boolean)
     if (terms.length) {
         const haystack = normalize([row.name, row.series?.name, row.series?.organizer, row.city, row.country, row.venue].filter(Boolean).join(' '))
@@ -78,6 +81,7 @@ export function filtersFromParams(params: URLSearchParams): AtlasFilterState {
         participation: pick(params.get('participation'), ['all', 'took_part', 'deciding', 'watching', 'passed', 'untracked'] as const, 'all'),
         year: /^\d{4}$/.test(params.get('year') ?? '') ? params.get('year')! : 'all',
         needsInfo: params.get('needsInfo') === '1',
+        toReview: params.get('toReview') === '1',
     }
 }
 
@@ -89,5 +93,6 @@ export function filtersToParams(f: AtlasFilterState) {
     if (f.participation !== 'all') params.set('participation', f.participation)
     if (f.year !== 'all') params.set('year', f.year)
     if (f.needsInfo) params.set('needsInfo', '1')
+    if (f.toReview) params.set('toReview', '1')
     return params
 }

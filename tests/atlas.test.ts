@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costTotals, daysUntil, editionDateLabel, editionLocationLabel, editionTiming, formatMoney, safeHttpUrl } from '../src/lib/atlas/types'
 import { EXTRACTION_JSON_SCHEMA, dateInQuote, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
-import { nextCrawlAt, planMerge } from '../src/lib/atlas/merge'
+import { nextCrawlAt, planMerge, samePlace } from '../src/lib/atlas/merge'
 import { pickSitePages } from '../src/lib/atlas/site-pages'
 import { DEFAULT_FILTERS, filterAtlas, filtersFromParams, filtersToParams, participationBucket } from '../src/lib/atlas/filter'
 
@@ -74,7 +74,7 @@ test('atlas filters combine, count per tab and sort by timing', () => {
 })
 
 test('filters round-trip through the URL and reject junk', () => {
-    const f = { ...DEFAULT_FILTERS, tab: 'past' as const, q: 'ai4', participation: 'took_part' as const, year: '2026', needsInfo: true }
+    const f = { ...DEFAULT_FILTERS, tab: 'past' as const, q: 'ai4', participation: 'took_part' as const, year: '2026', needsInfo: true, toReview: true }
     assert.deepEqual(filtersFromParams(filtersToParams(f)), f)
     assert.equal(filtersToParams(DEFAULT_FILTERS).toString(), '')
     const junk = filtersFromParams(new URLSearchParams('tab=nope&participation=hack&year=20x6&needsInfo=yes'))
@@ -267,4 +267,50 @@ test('attendee passes found among packages are moved to tickets', () => {
     const e = verifyExtraction(raw, text)
     assert.deepEqual(e.packages.map((p) => p.name), ['Gold Sponsor'])
     assert.deepEqual(e.tickets.map((t) => [t.name, t.price]), [['Standard Pass', 1595]])
+})
+
+test('counts need words naming what they count; shares need stated percentages; hours need a time', () => {
+    const page = '[[page 1]]\n50 + LEADING EXPERTS\n8 + NETWORKING EVENTS\n150+ Exhibitors\nWho should attend: C-Suite, Investors\nExhibition Hours\nExpo Hall opens 10:30 AM on Days 2 and 3\nMarch 18-19, 2027'
+    const { raw } = parseRawExtraction({
+        edition: { expo_hours: { value: 'March 18-19, 2027', quote: 'March 18-19, 2027' } },
+        audience: {
+            exhibitor_count: { value: 50, quote: '50 + LEADING EXPERTS' },
+            track_count: { value: 8, quote: '8 + NETWORKING EVENTS' },
+            speaker_count: { value: 150, quote: '150+ Exhibitors' },
+            job_levels: { value: [{ label: 'C-Suite', percent: 0 }, { label: 'Investors', percent: 0 }], quote: 'Who should attend: C-Suite, Investors' },
+        },
+    })
+    assert.equal(raw.audience.job_levels, undefined)
+    const e = verifyExtraction(raw, page)
+    assert.deepEqual(e.audience, {})
+    assert.deepEqual(e.edition, {})
+    const ok = verifyExtraction(parseRawExtraction({
+        edition: { expo_hours: { value: 'Expo Hall opens 10:30 AM on Days 2 and 3', quote: 'Expo Hall opens 10:30 AM on Days 2 and 3' } },
+        audience: { exhibitor_count: { value: 150, quote: '150+ Exhibitors' } },
+    }).raw, page)
+    assert.deepEqual(Object.keys(ok.edition), ['expo_hours'])
+    assert.deepEqual(ok.audience.exhibitor_count?.value, 150)
+    const heading = verifyExtraction(parseRawExtraction({ edition: { expo_hours: { value: 'Tue 10am - 5pm', quote: 'Exhibition Hours' } } }).raw, page)
+    assert.deepEqual(heading.edition, {})
+    assert.equal(isAttendeePass('Super Early Bird'), true)
+    assert.equal(isAttendeePass('Regular Price'), true)
+    assert.equal(isAttendeePass('Students Sponsorship'), false)
+})
+
+test('the same place written differently is not a change; month placeholders are filled', () => {
+    assert.equal(samePlace('country', 'USA', 'United States'), true)
+    assert.equal(samePlace('country', 'Canada', 'United States'), false)
+    assert.equal(samePlace('venue', 'McCormick Place', 'McCormick Place Convention Center'), true)
+    assert.equal(samePlace('venue', 'San Jose Convention Center', 'San Jose McEnery Convention Center'), true)
+    assert.equal(samePlace('city', 'New York', 'New York City'), true)
+    assert.equal(samePlace('city', 'California', 'San Francisco'), false)
+    assert.equal(samePlace('venue', 'Hynes', 'Moscone Center'), false)
+    const plan = planMerge(state({ edition: { start_date: '2027-10-01', end_date: null, date_precision: 'month', status: 'tba', city: 'Las Vegas', country: 'USA' } }), {
+        ...emptyExtraction,
+        edition: { start_date: located('2027-10-18'), end_date: located('2027-10-21'), country: located('United States') },
+    })
+    assert.deepEqual(plan.editionPatch, { start_date: '2027-10-18', end_date: '2027-10-21', date_precision: 'exact', status: 'announced' })
+    assert.deepEqual(plan.changes, [])
+    const moved = planMerge(state({ edition: { start_date: '2027-10-01', end_date: null, date_precision: 'month', status: 'tba', city: 'Las Vegas' } }), { ...emptyExtraction, edition: { start_date: located('2027-11-02') } })
+    assert.deepEqual(moved.changes.map((c) => c.field_key), ['start_date'])
 })

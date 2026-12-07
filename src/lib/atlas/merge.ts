@@ -28,6 +28,21 @@ export interface MergePlan {
 const empty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)
 const norm = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase().replace(/\s+/g, ' ') : JSON.stringify(v ?? null))
 const sameValue = (a: unknown, b: unknown) => norm(a) === norm(b)
+
+const COUNTRY_ALIASES: Record<string, string> = {
+    usa: 'united states', us: 'united states', 'u.s.': 'united states', 'u.s.a.': 'united states', 'united states of america': 'united states',
+    uk: 'united kingdom', 'u.k.': 'united kingdom', 'great britain': 'united kingdom', england: 'united kingdom', uae: 'united arab emirates',
+}
+const PLACE_FIELDS = new Set(['city', 'venue', 'venue_address', 'warehouse_address', 'venue_shipping_address'])
+/** "USA" vs "United States", "McCormick Place" vs "McCormick Place Convention Center": the same place, not a change. */
+export function samePlace(field: string, a: unknown, b: unknown) {
+    if (typeof a !== 'string' || typeof b !== 'string') return sameValue(a, b)
+    const clean = (s: string) => norm(s).replace(/[.,®™]/g, '').replace(/\b(the|city|convention center|convention centre|conference center|centre|center)\b/g, '').replace(/\s+/g, ' ').trim()
+    if (field === 'country') return (COUNTRY_ALIASES[norm(a)] ?? norm(a)) === (COUNTRY_ALIASES[norm(b)] ?? norm(b))
+    if (!PLACE_FIELDS.has(field)) return sameValue(a, b)
+    const x = clean(a), y = clean(b)
+    return x === y || (x.length >= 4 && y.length >= 4 && (x.includes(y) || y.includes(x)))
+}
 /** Values a crawl can propose to change; everything else it only fills when blank. */
 // Free-text notes are only filled when blank: rewording on a site is not a change worth reviewing.
 const REVIEWED: Record<string, 'high' | 'medium' | 'low'> = {
@@ -44,10 +59,13 @@ export function planMerge(current: CurrentState, x: Extraction): MergePlan {
         for (const [field, f] of Object.entries(x[group])) {
             const existing = now?.[field]
             const changeKey = group === 'edition' ? field : `${group}.${field}`
-            if (empty(existing)) {
+            // With only the month known, the stored day is a placeholder: an exact date in that month fills it in.
+            const placeholderDate = group === 'edition' && (field === 'start_date' || field === 'end_date') && current.edition.date_precision !== 'exact'
+                && (field === 'end_date' || (typeof existing === 'string' && String(f.value).slice(0, 7) === existing.slice(0, 7)) || current.edition.date_precision === 'tba')
+            if (empty(existing) || placeholderDate) {
                 patch[field] = f.value
                 plan.facts.push({ field_key: field, value: f.value, quote: f.quote, page: f.page, current: true })
-            } else if (!sameValue(existing, f.value) && REVIEWED[field]) {
+            } else if (!samePlace(field, existing, f.value) && REVIEWED[field]) {
                 if (pending.has(`${changeKey}=${norm(f.value)}`)) continue
                 plan.changes.push({ field_key: changeKey, old_value: existing, new_value: f.value, quote: f.quote, page: f.page, severity: REVIEWED[field] })
                 plan.facts.push({ field_key: field, value: f.value, quote: f.quote, page: f.page, current: false })

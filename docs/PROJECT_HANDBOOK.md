@@ -42,7 +42,7 @@ Discover（AI 搜索 + 官网证据核验）
 - 用户：一个市场团队（单团队、单工作区；没有多租户）。
 - 设计原则（来自产品方）："Find broadly, verify narrowly, explain every result, and import only with user approval."
 
-### 1.1 页面与路由（共 28 个）
+### 1.1 页面与路由（共 30 个）
 
 工作区页面都在 `src/app/(dashboard)/`，需要登录 + 团队成员身份。左侧栏定义在 `src/components/layout/app-shell.tsx`：`MAIN_NAV`（主菜单）和 `FOOTER_NAV`（Settings、Help & Support）；顶栏标题来自 `PAGE_TITLES`（**按顺序首个匹配生效**，具体路径要排在前缀之前，如 `/events/new` 在 `/events` 前）。
 
@@ -50,6 +50,7 @@ Discover（AI 搜索 + 官网证据核验）
 |---|---|---|---|
 | Discover | `/discover?view=discover` | `components/events/find-events-view.tsx` | AI 活动搜索；两种模式：Discover events / Find a specific event |
 | My Events | `/discover?view=portfolio`（默认） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
+| Event Atlas | `/atlas`、`/atlas/[id]` | `app/(dashboard)/atlas/*`、`components/atlas/*` | 展会库：每届展会的全部信息、上传资料解析、官网抓取、公司参与与费用（见 8.4） |
 | Review | `/discover?view=review` | `components/events/review-queue-view.tsx` | 搜索结果审核队列（批准/拒绝） |
 | Overview | `/dashboard` | `app/(dashboard)/dashboard/page.tsx` | 周/月/年日历（.ics 导出）、统计卡 |
 | Leads | `/leads`、`/leads/[id]` | `app/(dashboard)/leads/...` | 线索列表、详情、AI、邮件 |
@@ -76,7 +77,7 @@ Discover（AI 搜索 + 官网证据核验）
 | 生产域名 | https://eventra.crestpointmarketing.net |
 | Vercel 项目 | https://vercel.com/crestpointmarketings-projects/eventra-app（projectId `prj_kc8talqMja10DCFH4EkUVXhg5m7E`）；PR 会生成需要 Vercel 登录才能访问的预览地址 |
 | Supabase | 项目 ref `tbicyyhprqbhimhrihgn`（名称 eventra-production），本地 CLI 已 link |
-| Cron | `vercel.json`：每分钟调用 `/api/cron/event-search`（续跑搜索任务） |
+| Cron | `vercel.json`：每分钟 `/api/cron/event-search`（续跑搜索任务）；每小时第 17 分 `/api/cron/atlas-crawl`（展会库官网抓取） |
 
 ### 2.2 环境变量（`.env.example`）
 
@@ -220,7 +221,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 ## 6. 数据模型
 
-迁移按顺序（另有 `20261109010000_lock_follow_up_records.sql`：锁定遗留表）：
+迁移按顺序（另有 `20261109010000_lock_follow_up_records.sql`：锁定遗留表；`20261207010000`–`20261207050000`：展会库，见 8.4）：
 
 1. `20260813010000_eventra_production_baseline.sql`：pg_dump 基线（枚举、18 张表、触发器、bucket）
 2. `20260906010000_security_and_integrity.sql`：团队成员模型、RLS 重建、所有权触发器、AI 表、核心 RPC、存储策略
@@ -254,7 +255,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 | `saved_search_results` | 收藏的搜索结果 | `user_id`、`job_id`、`result_id`、`result`（快照，≤256KB）；仅本人可见 |
 | `ai_usage` / `ai_insights` / `ai_request_limits` | AI 调用日志 / 缓存洞察 / 配额计数 | 配额只能经 `consume_ai_request()` 修改 |
 
-**展会库（Event Atlas，迁移 `20261207010000_event_atlas.sql`，前端尚未接入）。** 两层：展会本身的客观信息（与是否参加无关）和公司自己的参与记录。
+**展会库（Event Atlas，迁移 `20261207010000`–`050000`，页面与流程见 8.4）。** 两层：展会本身的客观信息（与是否参加无关）和公司自己的参与记录。
 
 | 表 | 用途 |
 |---|---|
@@ -375,6 +376,36 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 - **公司信息** `settings/company-intelligence`：三个页签，30 秒自动存草稿；被部分 AI 服务注入为系统提示（`lib/ai/company-context.ts`）。
 - **Reports** `analytics/`：客户端从 events + leads 计算，无日期范围/导出。
 
+### 8.4 展会库 Event Atlas（`/atlas`、`/atlas/[id]`）
+
+设计文档在仓库外（Claude Docs「Eventra AI 展会库」）。数据表见 6.1 的展会库表格。
+
+**页面**
+- `/atlas`（`app/(dashboard)/atlas/page.tsx`）：Upcoming / Past / Dates TBA / All 标签；搜索、参与情况、类别、年份、「缺必填信息」「有待审核更新」筛选；筛选写在 URL（`lib/atlas/filter.ts`）。
+- `/atlas/[id]`：一届展会的全部信息。有数据的分组显示成卡片，没有数据的分组合成一行「Not collected yet」。右侧是公司层（`participation-panel.tsx`：参与方式、阶段、费用，管理员才显示删除）和主办方联系人。编辑展会信息用 `edition-edit-dialog.tsx`（系列字段对所有届生效，会明确提示）。
+
+**两条数据来源，规则相同：每个值都必须逐字引用原文**（`lib/atlas/extraction.ts`）
+1. **上传资料**（`documents-section.tsx` → `POST /api/atlas/documents/[id]/parse`）：文件存私有桶 `atlas-documents`（25MB；PDF/Word/Excel/txt/eml/图片）；同一届重复上传同一文件会提示（按 sha256）。合同、发票、平面图和图片只存不读。读取 = `document-text.ts` 抽文本（PDF 带 `[[page N]]` 页码）→ gpt-4o-mini 严格结构化输出（`EXTRACTION_JSON_SCHEMA`）→ `parseRawExtraction` 逐项校验 → `verifyExtraction` 核对引用。结果存 `edition_documents.extraction`，状态 `review`，**人工勾选后**由 RPC `apply_atlas_document` 一次性写入（全有或全无，只能一次）。
+2. **官网抓取**（`crawl-worker.ts`，cron `/api/cron/atlas-crawl` 每小时第 17 分；编辑页「Refresh now」走 `/api/atlas/editions/[id]/crawl`）：`claim_atlas_crawl` / `claim_atlas_crawl_one` 租约 30 分钟；首页 + 最多 5 个子页（`site-pages.ts` 按赞助、日期、报名、场地、议程、关于挑选，只限同站）；页面哈希按**每一届**记在 `event_editions.crawl_pages`（相邻两届常共用一个官网），没变的页不再调 AI。合并规则 `merge.ts`：空字段直接填；日期、地点、人数等与现有值不同 → `edition_changes` 待审核（编辑页「Keep current / Use new value」，RPC `review_atlas_change`）；自由文本只填空不提变更；列表项去重后新增。失败写 `crawl_error`，3 天后重试；按距开幕远近 30/14/7 天再访，结束后不再访。
+
+**防编造规则（改代码不得破坏，`tests/atlas.test.ts` 覆盖）**
+- 引用必须在原文里（容忍换行、引号、破折号差异）；找不到就丢弃并计入「discarded」。
+- 数字必须出现在引用里（$14,000 ↔ 14000，100 不能匹配 $1,000）；日期的日和月必须写在引用里（"[INSERT DATE]" 不算）；城市、国家、场馆名必须字面出现在引用里（不能从 "Austin, Texas" 推出 "USA"）。
+- 日期必须在该届年份 ±1 年内；**过去的届次永远不抓官网**（官网展示的是最新一届）。
+- 观众人数等为 0 视为未说明（官网动画计数器）。
+- 名称含 pass / ticket / registration 的「套餐」归入门票。
+- 严格输出把未说明的字段填成空引用，这表示「未说明」，不算丢弃。
+
+**踩坑记录**
+- `server-only` 由 Next 提供，纯 Node 脚本 import 会失败；本地手动跑 worker 时复制一份去掉该行。
+- 有的官网拒绝机器请求（如 amia.org 返回 403）。不要伪装浏览器；这类展会靠上传资料。官网上的 PDF 招展书目前不自动下载。
+- 种子数据：2026-12-07 从 Eventra 107 条活动（`legacy_event_id` 关联，DIW 两条合并为一届）和 OneSource_2026_Events_Tracker 导入。导入脚本含联系人邮箱等内部信息，**不在仓库里**。
+- Eventra 里标为参展/赞助但追踪表没有记录的 13 场，参与记录是 `watching` 并在决策备注里写明「待确认」。
+
+**常见改动**
+- 加一个展会字段：迁移加列 → `types.ts` / `api/atlas.ts` 读取 → 详情页显示 → 若要抽取，在 `extraction.ts` 的 `FACT_VALUES` 与 `EXTRACTION_JSON_SCHEMA` 同时加，并决定是否进 `merge.ts` 的 `REVIEWED`；`apply_atlas_document` 与 `review_atlas_change` 的字段白名单也要加。
+- 新的文档类型：`atlas-documents.ts` 的 `DOCUMENT_TYPES`（和数据库 `edition_documents.doc_type` 的 CHECK）。
+
 ---
 
 ## 9. 活动搜索流水线（最复杂的部分）
@@ -477,20 +508,21 @@ export async function POST(request: NextRequest) {
 
 | 文件 | 覆盖 |
 |---|---|
-| `tests/database.test.ts`（9 项） | PGlite 加载基线和全部迁移：遗留表锁定、活动所有权与删除、搜索任务隔离/租约/取消/事务导入、成员 RLS 与原子删除、AI 配额并发、模板回滚与软删除、收藏隐私、管理员角色 |
+| `tests/atlas.test.ts` | 展会库：日期/地点显示、筛选与 URL、引用/数字/日期核对、逐项校验、严格 schema、合并规则、抓取频率、子页挑选 |
+| `tests/database.test.ts` | PGlite 加载基线和全部迁移：遗留表锁定、活动所有权与删除、搜索任务隔离/租约/取消/事务导入、成员 RLS 与原子删除、AI 配额并发、模板回滚与软删除、收藏隐私、管理员角色；展会库权限与历史保护、资料写入原子性、抓取租约、变更审核 |
 | `tests/search-evaluation.test.ts` | 搜索评估全部规则（17 项）|
 | `tests/domain.test.ts` | SSRF、线索映射、转化计数、>1000 行分页、Dashboard 筛选、安全跳转、CSV 注入、分析分组 |
 | `tests/event-write.test.ts` | 活动写入白名单、过期会话、删除错误映射 |
 | `tests/ics.test.ts` | 日历导出格式 |
 | `tests/remediation.test.ts` | 数据库隔离、模板预览转义 |
 
-共 42 项（database 9、search-evaluation 17、domain 8、event-write 3、ics 3、remediation 2），`npm test` 约 10–15 秒。`tests/*.mjs` 是针对**线上**的手动脚本（`production-smoke`、`search-smoke`、`crud-system-smoke`、`event-crud-smoke` 建临时记录并清理；`ui-fixture` 创建/删除临时成员账号），不进 CI，运行前须征得用户同意。没有 E2E 测试。
+共 62 项（2026-12-07），`npm test` 约 10–15 秒。`tests/*.mjs` 是针对**线上**的手动脚本（`production-smoke`、`search-smoke`、`crud-system-smoke`、`event-crud-smoke` 建临时记录并清理；`ui-fixture` 创建/删除临时成员账号），不进 CI，运行前须征得用户同意。没有 E2E 测试。
 
 ---
 
 ## 13. 功能现状
 
-**已完成**：上文第 1、8 节列出的全部模块；管理员角色（数据库层）；收藏搜索结果；Discover 改版（侧栏、证据面板、精确查找、紧凑卡片 + 站内详情页）。
+**已完成**：上文第 1、8 节列出的全部模块；展会库（页面、上传解析、官网抓取、变更审核、公司参与与费用）；管理员角色（数据库层）；收藏搜索结果；Discover 改版（侧栏、证据面板、精确查找、紧凑卡片 + 站内详情页）。
 
 **需要更新（有入口但不完整）**
 - 任务列表分页按钮是禁用占位；任务批量删除逐条调用、无汇总错误。
@@ -525,7 +557,7 @@ export async function POST(request: NextRequest) {
 
 | PR | 内容 |
 |---|---|
-| — | 展会库（Event Atlas）数据表，迁移已应用到生产库 |
+| #35 | 展会库：数据表、页面、上传资料解析、官网定时抓取与变更审核、种子数据导入（迁移 20261207010000–050000 已应用到生产库） |
 | #31 | 锁定遗留表 `follow_up_records`（开启 RLS、收回公开权限）|
 | #30 | Discover 紧凑结果卡片、原地展开详情、站内活动详情页 |
 | #29 | 管理员角色（`eventra_members.role`、`is_eventra_admin`、全部所有权例外）|

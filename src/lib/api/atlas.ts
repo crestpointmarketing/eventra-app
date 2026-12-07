@@ -27,13 +27,15 @@ export interface AtlasListRow extends AtlasEdition {
     series: Pick<AtlasSeries, 'id' | 'name' | 'organizer' | 'categories' | 'format'>
     participation: (Pick<Participation, 'id' | 'participation_type' | 'stage'> & { costs: Pick<ParticipationCost, 'amount' | 'currency'>[] }) | null
     missing: string[]
+    /** Detected changes and parsed documents waiting for a person. */
+    toReview: number
 }
 
 const EDITION_COLUMNS = 'id,series_id,edition_key,name,year,start_date,end_date,date_precision,city,country,venue,venue_address,attendance_mode,status,accepts_exhibitors,accepts_sponsors,edition_url,expo_hours,timezone,legacy_event_id,updated_at'
 
 export async function fetchAtlasList(): Promise<AtlasListRow[]> {
     const supabase = createClient()
-    const [rows, missing] = await Promise.all([
+    const [rows, missing, changes, documents] = await Promise.all([
         fetchAllRows<any>((from, to) => supabase
             .from('event_editions')
             .select(`${EDITION_COLUMNS},series:event_series(id,name,organizer,categories,format),participation:company_participations(id,participation_type,stage,costs:participation_costs(amount,currency))`)
@@ -45,13 +47,18 @@ export async function fetchAtlasList(): Promise<AtlasListRow[]> {
             .select('edition_id,missing')
             .order('edition_id')
             .range(from, to)),
+        fetchAllRows<{ edition_id: string }>((from, to) => supabase.from('edition_changes').select('edition_id').eq('status', 'pending').order('id').range(from, to)),
+        fetchAllRows<{ edition_id: string }>((from, to) => supabase.from('edition_documents').select('edition_id').eq('parse_status', 'review').order('id').range(from, to)),
     ]).catch(() => { throw new Error('The event atlas could not be loaded. Refresh to try again.') })
     const missingById = new Map(missing.map((m) => [m.edition_id, m.missing ?? []]))
+    const reviewById = new Map<string, number>()
+    for (const r of [...changes, ...documents]) reviewById.set(r.edition_id, (reviewById.get(r.edition_id) ?? 0) + 1)
     return rows.map((r) => ({
         ...r,
         series: one(r.series),
         participation: one(r.participation),
         missing: missingById.get(r.id) ?? [],
+        toReview: reviewById.get(r.id) ?? 0,
     }))
 }
 

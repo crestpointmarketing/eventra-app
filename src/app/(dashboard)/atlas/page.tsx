@@ -6,7 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Library, MapPin, Search, X } from 'lucide-react'
 import { useAtlasList } from '@/hooks/useAtlas'
 import { useDebounce } from '@/hooks/useDebounce'
-import { MissingBadge, ParticipationBadge } from '@/components/atlas/atlas-badges'
+import { MissingBadge, ParticipationBadge, ReviewBadge } from '@/components/atlas/atlas-badges'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -79,6 +79,7 @@ function AtlasRow({ row }: { row: AtlasListRow }) {
                     <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
                         <h3 className="min-w-0 break-words font-semibold leading-snug">{row.name}</h3>
                         <div className="flex flex-wrap items-center gap-1.5">
+                            <ReviewBadge count={row.toReview} />
                             <MissingBadge count={row.missing.length} />
                             <ParticipationBadge participation={row.participation} />
                         </div>
@@ -128,8 +129,9 @@ export default function AtlasPage() {
         series: new Set(rows.map((r) => r.series_id)).size,
         tookPart: rows.filter((r) => r.participation && TOOK_PART.includes(r.participation.participation_type)).length,
         needsInfo: rows.filter((r) => r.missing.length).length,
+        toReview: rows.filter((r) => r.toReview).length,
     }), [rows])
-    const filtered = filters.q || filters.category !== 'all' || filters.participation !== 'all' || filters.year !== 'all' || filters.needsInfo
+    const filtered = filters.q || filters.category !== 'all' || filters.participation !== 'all' || filters.year !== 'all' || filters.needsInfo || filters.toReview
 
     return (
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-8">
@@ -177,6 +179,10 @@ export default function AtlasPage() {
                     <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm">
                         <input type="checkbox" className="size-4 accent-indigo-600" checked={filters.needsInfo} onChange={(e) => setFilters({ needsInfo: e.target.checked })} />
                         Missing required details
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm">
+                        <input type="checkbox" className="size-4 accent-indigo-600" checked={filters.toReview} onChange={(e) => setFilters({ toReview: e.target.checked })} />
+                        Updates to review{data && summary.toReview > 0 && <span className="rounded-full bg-indigo-600 px-1.5 text-xs font-medium text-white">{summary.toReview}</span>}
                     </label>
                     {filtered && (
                         <Button variant="ghost" size="sm" onClick={() => { setQuery(''); setFilters({ ...DEFAULT_FILTERS, tab: filters.tab }) }}>

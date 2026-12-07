@@ -29,7 +29,8 @@ function openai() {
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
 async function fetchPage(url: string) {
-    const page = await fetchPublicText(url, Date.now() + 10_000)
+    // Some event home pages exceed 512KB of markup; the readable text is near the top.
+    const page = await fetchPublicText(url, Date.now() + 10_000, 0, { truncateAt: 2 * 1024 * 1024 })
     if (page.status >= 400) throw new Error(`HTTP ${page.status}`)
     return page
 }
