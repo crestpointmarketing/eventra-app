@@ -40,7 +40,7 @@
     "jspdf": "^4.0.0",
     "jspdf-autotable": "^5.0.7",
     "lucide-react": "^0.563.0",
-    "next": "^16.2.6",
+    "next": "^16.4.6",
     "next-themes": "^0.4.6",
     "openai": "^6.37.0",
     "papaparse": "^5.7.0",
@@ -62,7 +62,7 @@
     "@types/react-dom": "^19",
     "autoprefixer": "^10.5.0",
     "eslint": "^9",
-    "eslint-config-next": "^16.2.6",
+    "eslint-config-next": "^16.4.6",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.19",
     "tsx": "^4.23.13",
@@ -75,6 +75,7 @@
     "exceljs": {
       "uuid": "^11.1.1"
     },
-    "brace-expansion@^1": "^1.1.21"
+    "brace-expansion@^1": "^1.1.21",
+    "dompurify": "^3.5.1"
   }
 }
