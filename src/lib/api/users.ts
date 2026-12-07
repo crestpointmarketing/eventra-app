@@ -21,8 +21,6 @@ export interface User {
 // Fetch All Users
 // ============================================
 export async function fetchUsers() {
-    console.log('🔵 Fetching users...')
-
     const { data, error } = await getSupabase()
         .from('users')
         .select('*')
@@ -33,7 +31,6 @@ export async function fetchUsers() {
         throw error
     }
 
-    console.log('🟢 Users fetched successfully:', { count: data?.length })
     return data as User[]
 }
 

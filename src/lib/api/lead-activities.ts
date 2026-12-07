@@ -49,7 +49,6 @@ export async function logLeadActivity(
             return null
         }
 
-        console.log(`[logLeadActivity] Logged ${activityType} for lead ${leadId}`)
         return data
     } catch (error) {
         console.error('[logLeadActivity] Exception:', error)

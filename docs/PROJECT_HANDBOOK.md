@@ -42,7 +42,7 @@ Discover（AI 搜索 + 官网证据核验）
 - 用户：一个市场团队（单团队、单工作区；没有多租户）。
 - 设计原则（来自产品方）："Find broadly, verify narrowly, explain every result, and import only with user approval."
 
-### 1.1 页面与路由（共 29 个）
+### 1.1 页面与路由（共 28 个）
 
 工作区页面都在 `src/app/(dashboard)/`，需要登录 + 团队成员身份。左侧栏定义在 `src/components/layout/app-shell.tsx`：`MAIN_NAV`（主菜单）和 `FOOTER_NAV`（Settings、Help & Support）；顶栏标题来自 `PAGE_TITLES`（**按顺序首个匹配生效**，具体路径要排在前缀之前，如 `/events/new` 在 `/events` 前）。
 
@@ -60,7 +60,7 @@ Discover（AI 搜索 + 官网证据核验）
 | Settings | `/settings`、`/settings/{account,notifications,security,company-intelligence}` | `app/(dashboard)/settings/*` | 账户、提醒、安全、公司信息（AI 上下文） |
 | Help | `/help`（公开） | `app/help/page.tsx` | 帮助指南 |
 
-其他：`/events/new`、`/events/[id]`（`layout.tsx` 承载头部操作：编辑/复制/导出 JSON 和 PDF/删除/分享）、`/events/[id]/{edit,assets,leads}`、`/events`（重定向到 `/discover`）、`/ai-demo`（演示页，无入口，含假数据）。
+其他：`/events/new`、`/events/[id]`（`layout.tsx` 承载头部操作：编辑/复制/导出 JSON 和 PDF/删除/分享）、`/events/[id]/{edit,assets,leads}`、`/events`（重定向到 `/discover`）。
 
 公开页面：`/`（营销首页）、`/about`、`/help`、`/contact`（只生成文本供复制，不发送）、`/login`、`/reset-password`、`/auth/callback`、`/share/[token]`（30 天有效的只读活动分享页）。公开页使用旧的顶部导航 `components/layout/top-nav.tsx`。
 
@@ -155,7 +155,7 @@ src/
       discover-events/{,parse,cancel,retry,import}/   活动搜索
       cron/event-search/       Vercel Cron 续跑 worker
       events/bulk-delete/, events/[id]/share/
-      company-intelligence/    GET/PUT 公司信息（debug 子路由恒返回 404）
+      company-intelligence/    GET/PUT 公司信息
   components/
     layout/app-shell.tsx       工作区侧栏 + 顶栏（铃铛=我逾期/今天到期任务）
     layout/top-nav.tsx         公开页顶部导航
@@ -397,7 +397,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 | `ai/analyze-event`、`analyze-risks` | 活动详情 | 在用 |
 | `ai/generate-tasks`、`analyze-dependencies` | 任务页、活动任务页签 | 在用 |
 | `ai/predict-completion`、`progress-insights`、`qualify-lead` | 只被未挂载的组件调用 | 实际无人用 |
-| `ai/score-lead`、`generate-content` | 只有 `/ai-demo` | 演示 |
+| `ai/score-lead`、`generate-content` | 无（原 `/ai-demo` 演示页已删除；`useScoreLead`、`useGenerateContent` 仍在 `hooks/useAI.ts`） | 实际无人用 |
 | `discover-events/parse` | Discover “Extract filters from text” | 在用（不记 ai_usage）|
 
 **新增 AI 路由模板**（参照 `app/api/ai/summarize-lead/route.ts`）：
@@ -482,7 +482,7 @@ export async function POST(request: NextRequest) {
 - 线索状态卡只读；线索 Schedule 只打开 Google Calendar 链接。
 - Discover 站内结果详情页的 Agenda & speakers 只显示“未核实”（搜索不抓取议程/演讲人）。
 - 风险分析结果每次重新生成。
-- `/ai-demo` 含假数据；首页演示视频与营销数字是占位。
+- 首页演示视频与营销数字是占位。
 
 **未完成**
 - 应用内成员邀请/管理、角色管理界面（目前只能 SQL）。
@@ -497,8 +497,7 @@ export async function POST(request: NextRequest) {
 **技术债**
 - 93/102 个历史活动、全部 95 条历史线索的 owner 没有登录账号（只有 admin 能删）；负责人选择器读 `users` 表，会列出非成员历史人物。
 - 任务 module/reminder 编码在 description，应拆列。
-- 未挂载组件：`components/ai/{lead-ai-summary,lead-qualification-badge,progress-insights-widget,risk-analysis-dashboard,task-progress-predictor}.tsx`、`components/leads/lead-score-cell.tsx`；未用的 `lib/api/lead-activities.ts`、若干 hooks（`useCachedLeadScore`、`useAIUsageStats`、`useInvalidateLeads`、`useUpdateChecklistItem`、`useReorderChecklistItems`、`useUpdateCollaboratorRole`、`useArchiveTask`）；`/api/company-intelligence/debug`。
-- 残留调试日志：`lib/api/tasks.ts`、`lib/api/users.ts`、`lib/api/lead-activities.ts`、`components/leads/lead-intelligence/ai-overview.tsx`、`app/api/company-intelligence/route.ts`（会打印用户 id）。
+- 未挂载组件：`components/ai/{lead-ai-summary,lead-qualification-badge,progress-insights-widget,risk-analysis-dashboard,task-progress-predictor}.tsx`、`components/leads/lead-score-cell.tsx`；未用的 `lib/api/lead-activities.ts`、若干 hooks（`useScoreLead`、`useGenerateContent`、`useCachedLeadScore`、`useAIUsageStats`、`useInvalidateLeads`、`useUpdateChecklistItem`、`useReorderChecklistItems`、`useUpdateCollaboratorRole`、`useArchiveTask`）。
 - 基线迁移是 pg_dump 快照，曾包含过宽的授权（`follow_up_records` 已于 2026-11-09 修复）。新增或改动表时检查 `has_table_privilege('anon', ...)`，不要只看 `information_schema.role_table_grants`（只读角色看不到全部授权）。
 - 遗留表 `event_assets`、`meetings` 与 `supabase/*.sql` 散落脚本。
 - `summarize-lead` 等部分 AI 路由没有注入公司上下文；`discover-events/parse` 与搜索抽取不记 `ai_usage`。

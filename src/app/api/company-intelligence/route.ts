@@ -25,7 +25,6 @@ export async function GET(request: NextRequest) {
         }
 
         const userId = user.id
-        console.log('Fetching company intelligence for user:', userId)
 
         // Fetch company intelligence for the user
         const { data: intelligence, error } = await supabase
@@ -36,7 +35,6 @@ export async function GET(request: NextRequest) {
 
         // If no intelligence exists, return empty template
         if (error && error.code === 'PGRST116') {
-            console.log('No company intelligence found for user, returning empty template')
             return NextResponse.json({
                 intelligence: null,
                 isNew: true
@@ -51,7 +49,6 @@ export async function GET(request: NextRequest) {
             )
         }
 
-        console.log('Successfully fetched company intelligence')
         return NextResponse.json({
             intelligence,
             isNew: false
@@ -90,7 +87,6 @@ export async function PUT(request: NextRequest) {
         }
 
         const userId = user.id
-        console.log('Updating company intelligence for user:', userId)
 
         let body: Record<string, unknown>
         try {

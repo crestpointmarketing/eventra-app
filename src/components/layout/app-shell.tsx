@@ -75,7 +75,6 @@ const PAGE_TITLES: [string, string][] = [
     ['/assets', 'Asset Library'],
     ['/analytics', 'Reports'],
     ['/settings', 'Settings'],
-    ['/ai-demo', 'AI demo'],
 ]
 
 function useLocationKey() {

@@ -34,13 +34,10 @@ export function AILeadOverview({ lead }: AILeadOverviewProps) {
     }
 
     const handleGenerate = () => {
-        console.log('🔥 Generate button clicked! Lead ID:', lead.id)
         summarizeLead({ leadId: lead.id }, {
-            onSuccess: async (data) => {
-                console.log('✅ AI Generation successful!', data)
+            onSuccess: async () => {
                 // Invalidate exact query key to force refetch in parent
                 await queryClient.invalidateQueries({ queryKey: ['lead', lead.id] })
-                console.log('🔄 Query invalidated for lead:', lead.id)
                 toast.success("Lead intelligence generated")
             },
             onError: (error) => {

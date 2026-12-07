@@ -103,7 +103,6 @@ function prepareTaskWrite<T extends { description?: string; module?: TaskModuleI
 // Fetch Tasks (with filters)
 // ============================================
 export async function fetchTasks(filters?: TaskFilters) {
-    console.log('🔵 fetchTasks called with filters:', filters)
 
     let query = getSupabase()
         .from('tasks')
@@ -147,7 +146,6 @@ export async function fetchTasks(filters?: TaskFilters) {
     // Exclude archived by default
     query = query.is('archived_at', null)
 
-    console.log('🟡 Executing query...')
     const data = await fetchAllRows<any>((from, to) => query.order("id").range(from, to))
     return (data ?? []).map(normalizeTask) as Task[]
 }
@@ -218,7 +216,6 @@ export async function updateTask(taskId: string, updates: UpdateTaskData) {
         }
     }
 
-    console.log('🔵 API: Updating task in database:', { taskId, updates })
 
     const { data, error } = await getSupabase()
         .from('tasks')
@@ -237,7 +234,6 @@ export async function updateTask(taskId: string, updates: UpdateTaskData) {
         throw error
     }
 
-    console.log('🟢 API: Task updated successfully:', data)
     return normalizeTask(data) as Task
 }
 
