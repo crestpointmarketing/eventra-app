@@ -256,3 +256,57 @@ test('the legacy follow_up_records table is closed to the public and to members'
         await assert.rejects(db.query('SELECT * FROM public.follow_up_records'), /permission denied/)
     } finally { await db.close() }
 })
+
+test('the event atlas is team-only, keeps participation history and reports missing required fields', async () => {
+    const db = await database()
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(series_key,name) VALUES('ai4','Ai4') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>(
+            "INSERT INTO public.event_editions(series_id,name,year,date_precision,start_date,end_date,legacy_event_id) VALUES($1,'Ai4 2026',2026,'exact','2026-08-04','2026-08-06',$2) RETURNING id",
+            [series, event],
+        )).rows[0].id
+        await assert.rejects(db.query(
+            "INSERT INTO public.event_editions(series_id,name,year,legacy_event_id) VALUES($1,'Ai4 2026 copy',2026,$2)", [series, event],
+        ), /duplicate key/)
+        await assert.rejects(db.query(
+            "INSERT INTO public.event_editions(series_id,name,year,start_date,end_date) VALUES($1,'Backwards',2026,'2026-08-06','2026-08-04')", [series],
+        ), /check constraint/)
+        const participation = (await db.query<{ id: string }>(
+            "INSERT INTO public.company_participations(edition_id,participation_type,stage) VALUES($1,'sponsor','completed') RETURNING id", [edition],
+        )).rows[0].id
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount) VALUES($1,'Sponsor package',16870)", [participation])
+        await assert.rejects(db.query(
+            "INSERT INTO public.sources(source_type,storage_path,visibility) VALUES('prospectus','a/b.pdf','public')",
+        ), /check constraint/)
+
+        const missing = (await db.query<{ missing: string[] }>('SELECT missing FROM public.atlas_missing_required WHERE edition_id=$1', [edition])).rows[0].missing
+        for (const field of ['organizer', 'website_url', 'frequency', 'format', 'categories', 'description', 'location', 'venue', 'attendance_mode', 'status', 'accepts_exhibitors', 'accepts_sponsors']) {
+            assert.ok(missing.includes(field), field)
+        }
+        assert.ok(!missing.includes('start_date'))
+
+        // Members cannot delete; nothing is removed.
+        assert.equal((await db.query('DELETE FROM public.participation_costs RETURNING id')).rows.length, 0)
+        assert.equal((await db.query('DELETE FROM public.event_series RETURNING id')).rows.length, 0)
+
+        // Outsiders see nothing and cannot write.
+        await asUser(db, outsider)
+        assert.equal((await db.query('SELECT * FROM public.event_editions')).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.atlas_missing_required')).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.participation_costs')).rows.length, 0)
+        await assert.rejects(db.query("INSERT INTO public.event_series(name) VALUES('Intruder')"), /row-level security/)
+
+        await db.exec('RESET ROLE; SET ROLE anon')
+        await assert.rejects(db.query('SELECT * FROM public.event_series'), /permission denied/)
+
+        // Even an administrator cannot delete an edition that carries participation history.
+        await db.exec(`RESET ROLE; UPDATE public.eventra_members SET role='admin' WHERE user_id='${colleague}'`)
+        await asUser(db, colleague)
+        await assert.rejects(db.query('DELETE FROM public.event_series WHERE id=$1', [series]), /foreign key/)
+        await db.query('DELETE FROM public.company_participations WHERE id=$1', [participation])
+        assert.equal((await db.query('SELECT * FROM public.participation_costs')).rows.length, 0)
+        assert.equal((await db.query('DELETE FROM public.event_series WHERE id=$1 RETURNING id', [series])).rows.length, 1)
+        assert.equal((await db.query('SELECT * FROM public.event_editions')).rows.length, 0)
+    } finally { await db.close() }
+})
