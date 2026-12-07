@@ -80,9 +80,10 @@ export interface AtlasDetail {
 
 export async function fetchAtlasEdition(id: string): Promise<AtlasDetail | null> {
     const supabase = createClient()
-    const { data: edition, error } = await supabase.from('event_editions').select(EDITION_COLUMNS).eq('id', id).maybeSingle()
+    const { data: edition, error } = await supabase.from('event_editions').select(`${EDITION_COLUMNS},last_crawled_at,next_crawl_at,crawl_error`).eq('id', id).maybeSingle()
     if (error) throw new Error('This event could not be loaded. Refresh to try again.')
     if (!edition) return null
+    const ITEM = '*,source:sources(id,title,url,source_type)'
     const byEdition = (table: string, columns = '*') => supabase.from(table).select(columns).eq('edition_id', id)
     const results = await Promise.all([
         supabase.from('event_series').select('*').eq('id', edition.series_id).single(),
@@ -91,13 +92,13 @@ export async function fetchAtlasEdition(id: string): Promise<AtlasDetail | null>
         supabase.from('atlas_missing_required').select('missing').eq('edition_id', id).maybeSingle(),
         byEdition('edition_audience').maybeSingle(),
         byEdition('edition_logistics').maybeSingle(),
-        byEdition('sponsor_packages').order('sort_order').order('name'),
-        byEdition('edition_deadlines').order('due_date'),
-        byEdition('ticket_types').order('price', { ascending: true, nullsFirst: false }),
+        byEdition('sponsor_packages', ITEM).order('sort_order').order('name'),
+        byEdition('edition_deadlines', ITEM).order('due_date'),
+        byEdition('ticket_types', ITEM).order('price', { ascending: true, nullsFirst: false }),
         byEdition('edition_exhibitors').order('company_name'),
         byEdition('edition_speakers').order('is_keynote', { ascending: false }).order('name'),
         byEdition('edition_sessions').order('starts_at').limit(200),
-        supabase.from('organizer_contacts').select('*').or(`edition_id.eq.${edition.id},series_id.eq.${edition.series_id}`).order('name'),
+        supabase.from('organizer_contacts').select(ITEM).or(`edition_id.eq.${edition.id},series_id.eq.${edition.series_id}`).order('name'),
         byEdition('edition_documents', '*,source:sources(id,title,url,storage_path,source_type,visibility)').order('created_at', { ascending: false }),
         byEdition('edition_news').order('published_at', { ascending: false, nullsFirst: false }),
         byEdition('edition_facts', '*,source:sources(id,title,url,source_type,visibility)').order('extracted_at', { ascending: false }),
@@ -105,6 +106,7 @@ export async function fetchAtlasEdition(id: string): Promise<AtlasDetail | null>
     ])
     const failed = results.find((r) => r.error)
     if (failed) throw new Error('Part of this event could not be loaded. Refresh to try again.')
+    const withSource = (rows: any[] | null) => (rows ?? []).map((r) => ({ ...r, source: one(r.source) }))
     const [series, siblings, participation, missing, audience, logistics, packages, deadlines, tickets, exhibitors, speakers, sessions, contacts, documents, news, facts, changes] = results.map((r) => r.data as any)
     return {
         edition: edition as AtlasEdition,
@@ -113,9 +115,9 @@ export async function fetchAtlasEdition(id: string): Promise<AtlasDetail | null>
         participation: participation ? { ...participation, costs: (participation.costs ?? []).sort((a: ParticipationCost, b: ParticipationCost) => a.item.localeCompare(b.item)) } : null,
         missing: missing?.missing ?? [],
         audience, logistics,
-        packages: packages ?? [], deadlines: deadlines ?? [], tickets: tickets ?? [],
+        packages: withSource(packages), deadlines: withSource(deadlines), tickets: withSource(tickets),
         exhibitors: exhibitors ?? [], speakers: speakers ?? [], sessions: sessions ?? [],
-        contacts: contacts ?? [], documents: documents ?? [], news: news ?? [],
+        contacts: withSource(contacts), documents: documents ?? [], news: news ?? [],
         facts: (facts ?? []).map((f: any) => ({ ...f, source: one(f.source) })),
         changes: changes ?? [],
     }
@@ -210,4 +212,23 @@ export async function deleteCost(costId: string) {
     const { data, error } = await createClient().from('participation_costs').delete().eq('id', costId).select('id')
     if (error) throw new Error('The cost could not be deleted.')
     if (!data?.length) throw new Error('Only administrators can delete costs.')
+}
+
+/** Accept or dismiss a change the crawler found on the official site. */
+export async function reviewChange(changeId: string, accept: boolean) {
+    const { error } = await createClient().rpc('review_atlas_change', { p_change: changeId, p_accept: accept })
+    if (!error) return
+    if (error.code === '40001') throw new Error('This change was already reviewed. Reload to see the latest data.')
+    if (error.code === '23514') throw new Error('This change conflicts with other details (for example the end date would be before the start date). Fix the dates first.')
+    throw new Error('The change could not be saved. Nothing was changed.')
+}
+
+export interface RefreshResult { pages: number; changedPages: number; filled: number; changes: number; added: number }
+
+/** Re-read the edition's official website now. */
+export async function refreshFromSite(editionId: string): Promise<RefreshResult> {
+    const response = await fetch(`/api/atlas/editions/${editionId}/crawl`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(body.error || 'The official site could not be read. Try again later.')
+    return body as RefreshResult
 }

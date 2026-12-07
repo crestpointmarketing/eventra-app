@@ -102,11 +102,11 @@ function buildPayload(x: StoredExtraction, selected: Set<string>): AcceptPayload
             payload.facts.push({ field_key: field, value: f.value, quote: f.quote, page: f.page })
         }
     }
-    const strip = <T extends { quote: string; page: number | null }>(item: T) => { const { quote: _q, page: _p, ...rest } = item; return rest }
-    payload.packages = x.packages.filter((_, i) => selected.has(`packages.${i}`)).map(strip)
-    payload.deadlines = x.deadlines.filter((_, i) => selected.has(`deadlines.${i}`)).map(strip)
-    payload.tickets = x.tickets.filter((_, i) => selected.has(`tickets.${i}`)).map(strip)
-    payload.contacts = x.contacts.filter((_, i) => selected.has(`contacts.${i}`)).map(strip)
+    // Items keep their quote and page: the database stores them as the item's evidence.
+    payload.packages = x.packages.filter((_, i) => selected.has(`packages.${i}`))
+    payload.deadlines = x.deadlines.filter((_, i) => selected.has(`deadlines.${i}`))
+    payload.tickets = x.tickets.filter((_, i) => selected.has(`tickets.${i}`))
+    payload.contacts = x.contacts.filter((_, i) => selected.has(`contacts.${i}`))
     return payload
 }
 

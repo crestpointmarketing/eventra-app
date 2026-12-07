@@ -324,7 +324,7 @@ test('accepting a parsed document writes everything once, with evidence, or noth
             audience: { expected_attendees: 800, job_levels: { Director: 40 } },
             logistics: { service_contractors: ['Freeman'], lead_capture_method: 'Swapcard' },
             facts: [{ field_key: 'start_date', value: '2027-10-26', quote: 'October 26-28, 2027', page: 2 }],
-            packages: [{ name: 'Exhibitor package', package_type: 'booth', price: 14000, currency: 'USD', benefits: ['Booth', '2 passes'] }],
+            packages: [{ name: 'Exhibitor package', package_type: 'booth', price: 14000, currency: 'USD', benefits: ['Booth', '2 passes'], quote: 'Exhibitor package: $14,000', page: 3 }],
             deadlines: [{ deadline_type: 'move_in', label: 'Set-up', due_date: '2027-10-26' }],
             tickets: [{ name: 'Full pass', price: 3000, currency: 'USD' }],
             contacts: [{ name: 'Amy Butler', role: 'exhibits', email: 'amy@example.test' }],
@@ -340,7 +340,7 @@ test('accepting a parsed document writes everything once, with evidence, or noth
         assert.deepEqual(e, { start_date: '2027-10-26', end_date: '2027-10-28', date_precision: 'exact', status: 'announced', venue: 'Boston Marriott Copley Place' })
         assert.equal((await db.query<any>('SELECT expected_attendees FROM public.edition_audience')).rows[0].expected_attendees, 800)
         assert.deepEqual((await db.query<any>('SELECT service_contractors FROM public.edition_logistics')).rows[0].service_contractors, ['Freeman'])
-        assert.deepEqual((await db.query<any>('SELECT benefits FROM public.sponsor_packages')).rows[0].benefits, ['Booth', '2 passes'])
+        assert.deepEqual((await db.query<any>('SELECT benefits, source_id, quote, page FROM public.sponsor_packages')).rows[0], { benefits: ['Booth', '2 passes'], source_id: source, quote: 'Exhibitor package: $14,000', page: 3 })
         const fact = (await db.query<any>('SELECT source_id, page, verified_by FROM public.edition_facts')).rows[0]
         assert.deepEqual(fact, { source_id: source, page: 2, verified_by: owner })
         assert.equal((await db.query<any>('SELECT parse_status FROM public.edition_documents WHERE id=$1', [doc])).rows[0].parse_status, 'done')
@@ -362,5 +362,67 @@ test('accepting only a new start date keeps a still-valid end date', async () =>
         assert.equal((await db.query<any>('SELECT end_date::text FROM public.event_editions')).rows[0].end_date, '2027-11-10')
         await db.query('SELECT public.apply_atlas_document($1,$2)', [await insertDoc(), { edition: { start_date: '2027-11-12' } }])
         assert.equal((await db.query<any>('SELECT end_date FROM public.event_editions')).rows[0].end_date, null)
+    } finally { await db.close() }
+})
+
+test('the crawler only claims upcoming editions with a website, one run at a time', async () => {
+    const db = await database()
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name,website_url) VALUES('Ai4','https://ai4.io') RETURNING id")).rows[0].id
+        const noSite = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('No site') RETURNING id")).rows[0].id
+        const add = async (s: string, name: string, cols: Record<string, string>) => {
+            const keys = Object.keys(cols)
+            return (await db.query<{ id: string }>(
+                `INSERT INTO public.event_editions(series_id,name,year${keys.map((k) => `,${k}`).join('')}) VALUES($1,$2,2027${keys.map((_, i) => `,$${i + 3}`).join('')}) RETURNING id`,
+                [s, name, ...Object.values(cols)],
+            )).rows[0].id
+        }
+        const upcoming = await add(series, 'Ai4 2099', { start_date: '2099-08-03', date_precision: 'exact' })
+        const past = await add(series, 'Ai4 2020', { start_date: '2020-08-03', date_precision: 'exact' })
+        await add(series, 'Ai4 TBA', { status: 'tba' })
+        await add(noSite, 'No site 2027', { status: 'tba' })
+        await add(series, 'Done', { status: 'completed' })
+        await assert.rejects(db.query('SELECT * FROM public.claim_atlas_crawl(10)'), /permission denied/)
+        await db.exec('RESET ROLE; SET ROLE service_role')
+        const first = (await db.query<{ edition_name: string }>('SELECT * FROM public.claim_atlas_crawl(10)')).rows.map((r) => r.edition_name).sort()
+        assert.deepEqual(first, ['Ai4 2099', 'Ai4 TBA'])
+        assert.equal((await db.query('SELECT * FROM public.claim_atlas_crawl(10)')).rows.length, 0) // leased
+        assert.equal((await db.query('SELECT * FROM public.claim_atlas_crawl_one($1)', [upcoming])).rows.length, 0)
+        await db.query('UPDATE public.event_editions SET crawl_lease_until=NULL WHERE id=$1', [upcoming])
+        assert.equal((await db.query('SELECT * FROM public.claim_atlas_crawl_one($1)', [upcoming])).rows.length, 1)
+        assert.equal((await db.query('SELECT * FROM public.claim_atlas_crawl_one($1)', [past])).rows.length, 0)
+    } finally { await db.close() }
+})
+
+test('reviewing a detected change writes the value and its evidence once', async () => {
+    const db = await database()
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('AMIA') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year,date_precision,start_date,end_date,venue) VALUES($1,'AMIA 2027',2027,'exact','2027-11-06','2027-11-10','Old Hall') RETURNING id", [series])).rows[0].id
+        const source = (await db.query<{ id: string }>("INSERT INTO public.sources(source_type,url) VALUES('official_site','https://amia.org') RETURNING id")).rows[0].id
+        await db.query("INSERT INTO public.edition_facts(edition_id,field_key,value,source_id,is_current) VALUES($1,'venue',$2,$3,false)", [edition, JSON.stringify('Hilton San Diego Bayfront'), source])
+        const change = async (field: string, value: unknown) => (await db.query<{ id: string }>(
+            "INSERT INTO public.edition_changes(edition_id,field_key,old_value,new_value,source_id) VALUES($1,$2,'null',$3,$4) RETURNING id",
+            [edition, field, JSON.stringify(value), source],
+        )).rows[0].id
+        const venue = await change('venue', 'Hilton San Diego Bayfront')
+        const start = await change('start_date', '2027-11-07')
+        const attendees = await change('audience.expected_attendees', 2300)
+        const bad = await change('owner_id', 'x')
+        await db.query('SELECT public.review_atlas_change($1,true)', [venue])
+        await db.query('SELECT public.review_atlas_change($1,true)', [start])
+        await db.query('SELECT public.review_atlas_change($1,true)', [attendees])
+        await assert.rejects(db.query('SELECT public.review_atlas_change($1,true)', [bad]), /Unsupported field/)
+        await db.query('SELECT public.review_atlas_change($1,false)', [bad])
+        await assert.rejects(db.query('SELECT public.review_atlas_change($1,true)', [venue]), /already reviewed/)
+        const e = (await db.query<any>('SELECT venue, start_date::text FROM public.event_editions')).rows[0]
+        assert.deepEqual(e, { venue: 'Hilton San Diego Bayfront', start_date: '2027-11-07' })
+        assert.equal((await db.query<any>('SELECT expected_attendees FROM public.edition_audience')).rows[0].expected_attendees, 2300)
+        assert.equal((await db.query<any>("SELECT is_current FROM public.edition_facts WHERE field_key='venue'")).rows[0].is_current, true)
+        assert.deepEqual((await db.query<any>('SELECT status FROM public.edition_changes ORDER BY status')).rows.map((r) => r.status), ['accepted', 'accepted', 'accepted', 'dismissed'])
+        await asUser(db, outsider)
+        await assert.rejects(db.query('SELECT public.review_atlas_change($1,false)', [venue]), /Membership required/)
     } finally { await db.close() }
 })

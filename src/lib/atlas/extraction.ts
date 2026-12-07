@@ -10,6 +10,8 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const money = z.number().nonnegative().max(1e10)
 const currency = z.string().regex(/^[A-Z]{3}$/)
 const count = z.number().int().nonnegative().max(10_000_000)
+/** Event sites animate counters from 0; a stated audience figure is never zero. */
+const positive = z.number().int().min(1).max(10_000_000)
 const share = z.record(z.string().max(80), z.union([z.number(), z.string().max(80)]))
 
 export const DEADLINE_TYPES = ['booth_application', 'sponsorship', 'cfp', 'early_bird', 'hotel_block', 'exhibitor_listing', 'utilities_order', 'warehouse_receiving', 'venue_shipping', 'move_in', 'move_out', 'other'] as const
@@ -18,7 +20,7 @@ export const CONTACT_ROLES = ['sales', 'sponsorship', 'exhibits', 'finance', 'me
 
 const FACT_VALUES = {
     edition: { start_date: isoDate, end_date: isoDate, city: text(120), country: text(120), venue: text(300), venue_address: text(500), expo_hours: text(500) },
-    audience: { expected_attendees: count, exhibitor_count: count, speaker_count: count, track_count: count, job_levels: share, industries: share, company_sizes: share, regions: share },
+    audience: { expected_attendees: positive, exhibitor_count: positive, speaker_count: positive, track_count: positive, job_levels: share, industries: share, company_sizes: share, regions: share },
     logistics: {
         service_contractors: z.array(text(200)).min(1).max(20), shipping_notes: text(2000), warehouse_address: text(500), venue_shipping_address: text(500),
         booth_inclusions: text(2000), lead_capture_method: text(500), hotel_notes: text(2000), venue_rules: text(2000),
@@ -181,6 +183,34 @@ export function locateQuote(quoteText: string, documentText: string): Located | 
     return null
 }
 
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+
+/**
+ * A date must be written in its quote: the day number and the month, by name ("Aug 2–5",
+ * "1st August") or in numeric form ("8/2", "2027-08-02"). "[INSERT DATE]" supports nothing.
+ */
+export function dateInQuote(date: string, quoteText: string) {
+    const [y, m, d] = date.split('-').map(Number)
+    const q = normalizeForMatch(quoteText)
+    if (q.includes(date)) return true
+    const name = MONTH_NAMES[m - 1]
+    const hasMonth = new RegExp(`\\b${name.slice(0, 3)}(${name.slice(3)}|\\.)?(?![a-z])`).test(q)
+    const numbers = (q.match(/\d+/g) ?? []).map(Number)
+    if (hasMonth && numbers.includes(d)) return true
+    // Numeric dates: 8/2, 08/02/2027, 2.8.2027 (either order), with this year or none.
+    for (const match of q.matchAll(/(\d{1,4})[./-](\d{1,2})(?:[./-](\d{2,4}))?/g)) {
+        const [a, b, c] = [Number(match[1]), Number(match[2]), match[3] ? Number(match[3]) : null]
+        const yearOk = c === null || c === y || c === y % 100 || a === y
+        if (yearOk && ((a === m && b === d) || (a === d && b === m) || (a === y && b === m && c === d))) return true
+    }
+    return false
+}
+
+/** Attendee passes sometimes arrive labelled as packages; they belong with tickets. */
+export function isAttendeePass(name: string) {
+    return /\b(pass(es)?|ticket|admission|delegate|registration)\b/i.test(name) && !/\b(sponsor\w*|exhibit\w*|booth|stand|table ?top|partner\w*)\b/i.test(name)
+}
+
 /** The digits of a number must appear in its quote ("$14,000" for 14000), so a price cannot be invented. */
 export function numberInQuote(value: number, quoteText: string) {
     // Drop thousands separators ("14,000", "14 000") but keep separate numbers apart.
@@ -198,7 +228,14 @@ export function numberInQuote(value: number, quoteText: string) {
 /** Names and places must be written in their quote, so "USA" cannot be inferred from "Austin, Texas". */
 const WORDS_IN_QUOTE = new Set(['city', 'country', 'venue', 'venue_address', 'warehouse_address', 'venue_shipping_address', 'lead_capture_method'])
 
-export function verifyExtraction(raw: RawExtraction, documentText: string, truncated = false, invalid = 0): Extraction {
+/** Dates for an edition must fall near its year; anything else describes another edition. */
+export function dateFitsEdition(date: string, year: number | undefined) {
+    if (!year) return true
+    const y = Number(date.slice(0, 4))
+    return y >= year - 1 && y <= year + 1
+}
+
+export function verifyExtraction(raw: RawExtraction, documentText: string, truncated = false, invalid = 0, editionYear?: number): Extraction {
     let dropped = invalid
     const keepFacts = (group: Record<string, { value: unknown; quote: string } | undefined>) => {
         const out: Record<string, ProposedFact<unknown>> = {}
@@ -218,15 +255,21 @@ export function verifyExtraction(raw: RawExtraction, documentText: string, trunc
         return [{ ...rest, ...located }]
     })
     const edition = keepFacts(raw.edition as Record<string, { value: unknown; quote: string }>)
+    for (const key of ['start_date', 'end_date']) {
+        if (edition[key] && (!dateFitsEdition(String(edition[key].value), editionYear) || !dateInQuote(String(edition[key].value), edition[key].quote))) { delete edition[key]; dropped++ }
+    }
     if (edition.start_date && edition.end_date && String(edition.end_date.value) < String(edition.start_date.value)) { delete edition.end_date; dropped++ }
+    const passes = raw.packages.filter((p) => isAttendeePass(p.name))
+    const packages = raw.packages.filter((p) => !isAttendeePass(p.name))
+    const tickets = [...raw.tickets, ...passes.filter((p) => !raw.tickets.some((t) => t.name.toLowerCase() === p.name.toLowerCase())).map((p) => ({ name: p.name, price: p.price, currency: p.currency, includes: p.benefits?.length ? p.benefits.join('; ') : null, quote: p.quote }))]
     return {
         summary: raw.summary?.trim() || null,
         edition,
         audience: keepFacts(raw.audience as Record<string, { value: unknown; quote: string }>),
         logistics: keepFacts(raw.logistics as Record<string, { value: unknown; quote: string }>),
-        packages: keepList(raw.packages, (p) => (p.price == null || numberInQuote(p.price, p.quote)) && (p.price == null || !!p.currency)),
-        deadlines: keepList(raw.deadlines),
-        tickets: keepList(raw.tickets, (t) => (t.price == null || numberInQuote(t.price, t.quote)) && (t.price == null || !!t.currency)),
+        packages: keepList(packages, (p) => (p.price == null || numberInQuote(p.price, p.quote)) && (p.price == null || !!p.currency) && (!p.early_deadline || dateInQuote(p.early_deadline, p.quote))),
+        deadlines: keepList(raw.deadlines, (d) => dateFitsEdition(d.due_date, editionYear) && dateInQuote(d.due_date, d.quote)),
+        tickets: keepList(tickets, (t) => (t.price == null || numberInQuote(t.price, t.quote)) && (t.price == null || !!t.currency)),
         contacts: keepList(raw.contacts, (c) => !c.email || normalizeForMatch(documentText).includes(c.email.toLowerCase())),
         dropped,
         truncated,
@@ -238,27 +281,32 @@ export function extractionIsEmpty(e: Extraction) {
         && !e.packages.length && !e.deadlines.length && !e.tickets.length && !e.contacts.length
 }
 
-export function buildExtractionPrompt(input: { editionName: string; year: number; startDate: string | null; docType: string; text: string }) {
+export function buildExtractionPrompt(input: { editionName: string; year: number; startDate: string | null; docType: string; text: string; source?: 'document' | 'website' }) {
+    const website = input.source === 'website'
     return [
         {
             role: 'system' as const,
             content: [
-                'You extract facts about a trade show or conference from a document the organizer sent to exhibitors or sponsors.',
+                website
+                    ? 'You extract facts about one edition of a trade show or conference from pages of its official website. Each page starts with a [[page N]] marker.'
+                    : 'You extract facts about a trade show or conference from a document the organizer sent to exhibitors or sponsors.',
+                `Only extract facts about the ${input.editionName} edition (${input.year}). Event sites and documents often mention an earlier or later year: ignore anything about another edition.`,
                 'Return JSON only. Copy each "quote" verbatim from the document: the exact words that state the value, 3 to 300 characters.',
                 'Only include a value that the document states explicitly. Never guess, convert, or fill in from general knowledge. Omit anything not stated.',
                 `Dates must be YYYY-MM-DD. When the document gives a day and month without a year, use the edition year (${input.year}) unless the document says otherwise.`,
                 'Prices are plain numbers in the stated currency (ISO code such as USD, EUR, GBP). Omit price if it is "on request" or not given.',
                 'Use null for any value the document does not state, and an empty list when it lists nothing of that kind.',
                 'job_levels, industries, company_sizes and regions are lists of {label, percent} using only the percentages the document states.',
-                'packages: one entry per sponsorship tier, booth option or add-on that has its own name.',
-                'deadlines: every dated cut-off or step, including move-in and move-out (set-up and breakdown).',
+                'packages: only what exhibitors or sponsors buy (sponsorship tiers, booths, sponsor add-ons), one entry per named option. Attendee passes and conference tickets go in tickets, never in packages.',
+                'Ignore counters that show 0 or a placeholder; they are animations, not facts.',
+                'deadlines: every dated cut-off or step for exhibitors, sponsors or speakers. move_in and move_out are only exhibitor set-up and breakdown, never attendee arrival or departure advice. Leave out any deadline whose date is not written.',
                 "contacts: organizer staff only, not the reader's own company.",
                 'summary: one or two plain sentences on what the document is and what it covers.',
             ].join('\n'),
         },
         {
             role: 'user' as const,
-            content: `Event: ${input.editionName}${input.startDate ? ` (starts ${input.startDate})` : ''}\nDocument type (as labelled by the uploader): ${input.docType}\n\nDocument text:\n${input.text}`,
+            content: `Event: ${input.editionName}${input.startDate ? ` (starts ${input.startDate})` : ''}\n${website ? 'Source: official website' : `Document type (as labelled by the uploader): ${input.docType}`}\n\n${website ? 'Pages' : 'Document text'}:\n${input.text}`,
         },
     ]
 }

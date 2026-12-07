@@ -44,6 +44,9 @@ export interface AtlasEdition {
     expo_hours: string | null
     timezone: string | null
     legacy_event_id: string | null
+    last_crawled_at?: string | null
+    next_crawl_at?: string | null
+    crawl_error?: string | null
     updated_at: string
 }
 

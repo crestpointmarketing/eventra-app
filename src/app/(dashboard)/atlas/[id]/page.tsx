@@ -8,6 +8,7 @@ import { MissingBadge, ParticipationBadge, StatusBadge } from '@/components/atla
 import { ParticipationPanel } from '@/components/atlas/participation-panel'
 import { EditionEditDialog } from '@/components/atlas/edition-edit-dialog'
 import { DocumentsSection } from '@/components/atlas/documents-section'
+import { ChangesReview, SiteStatus } from '@/components/atlas/site-sync'
 import { Button } from '@/components/ui/button'
 import { formatDateOnly, localDateKey } from '@/lib/date-only'
 import {
@@ -48,6 +49,21 @@ function Section({ id, title, count, children, action }: { id: string; title: st
     )
 }
 
+/** Where a listed item came from: its words, page and source, shown small under the item. */
+function ItemSource({ item }: { item: { quote?: string | null; page?: number | null; source?: { title?: string | null; url?: string | null; source_type?: string } | null } }) {
+    if (!item.quote && !item.source) return null
+    const href = safeHttpUrl(item.source?.url)
+    const label = item.source ? (item.source.title || SOURCE_TYPES[item.source.source_type ?? ''] || 'Source') : 'Manual entry'
+    return (
+        <p className="text-xs text-muted-foreground">
+            {item.quote && <q className="italic">{item.quote}</q>}
+            {item.quote && ' — '}
+            {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="hover:underline">{label}</a> : label}
+            {item.page ? `, p. ${item.page}` : ''}
+        </p>
+    )
+}
+
 function Fact({ label, value }: { label: string; value: React.ReactNode }) {
     return (
         <div>
@@ -84,6 +100,8 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
         for (const f of data?.facts ?? []) groups.set(f.field_key, [...(groups.get(f.field_key) ?? []), f])
         return [...groups.entries()].map(([field, list]) => ({ field, list: list.sort((a, b) => Number(b.is_current) - Number(a.is_current)) }))
     }, [data?.facts])
+
+    const sourceMap = useMemo(() => new Map((data?.facts ?? []).filter((f) => f.source).map((f) => [f.source.id as string, { url: f.source.url ?? null, title: f.source.title ?? null }])), [data?.facts])
 
     if (isLoading) {
         return <div className="mx-auto max-w-6xl space-y-4 px-4 py-6 sm:px-8" aria-busy="true">{[120, 80, 240].map((h) => <div key={h} style={{ height: h }} className="animate-pulse rounded-2xl border border-border bg-muted/40" />)}</div>
@@ -149,6 +167,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                                     </p>
                                 )}
                                 {p.benefits?.length > 0 && <ul className="list-disc space-y-0.5 pl-5 text-sm text-muted-foreground">{p.benefits.map((b: string) => <li key={b}>{b}</li>)}</ul>}
+                                <ItemSource item={p} />
                             </li>
                         ))}
                     </ul>
@@ -164,7 +183,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                             const days = daysUntil(d.due_date, today)
                             return (
                                 <li key={d.id} className="flex items-start justify-between gap-3 text-sm">
-                                    <div><p>{d.label || DEADLINE_LABELS[d.deadline_type]}</p>{d.label && <p className="text-xs text-muted-foreground">{DEADLINE_LABELS[d.deadline_type]}</p>}{d.notes && <p className="text-xs text-muted-foreground">{d.notes}</p>}</div>
+                                    <div><p>{d.label || DEADLINE_LABELS[d.deadline_type]}</p>{d.label && <p className="text-xs text-muted-foreground">{DEADLINE_LABELS[d.deadline_type]}</p>}{d.notes && <p className="text-xs text-muted-foreground">{d.notes}</p>}<ItemSource item={d} /></div>
                                     <div className="shrink-0 text-right">
                                         <p className="tabular-nums">{formatDateOnly(d.due_date)}</p>
                                         <p className={`text-xs ${days < 0 ? 'text-muted-foreground' : days <= 14 ? 'font-medium text-red-600' : 'text-muted-foreground'}`}>{days < 0 ? 'Passed' : days === 0 ? 'Today' : `In ${days} day${days === 1 ? '' : 's'}`}</p>
@@ -180,7 +199,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
             key: 'tickets', title: 'Tickets', filled: data.tickets.length > 0,
             node: (
                 <Section id="tickets" title="Tickets" count={data.tickets.length}>
-                    <ul className="divide-y divide-border text-sm">{data.tickets.map((t) => <li key={t.id} className="flex justify-between gap-3 py-2"><span>{t.name}{t.includes && <span className="block text-xs text-muted-foreground">{t.includes}</span>}</span><span className="tabular-nums">{t.price !== null ? formatMoney(Number(t.price), t.currency) : 'Price unknown'}</span></li>)}</ul>
+                    <ul className="divide-y divide-border text-sm">{data.tickets.map((t) => <li key={t.id} className="flex justify-between gap-3 py-2"><span>{t.name}{t.includes && <span className="block text-xs text-muted-foreground">{t.includes}</span>}<ItemSource item={t} /></span><span className="tabular-nums">{t.price !== null ? formatMoney(Number(t.price), t.currency) : 'Price unknown'}</span></li>)}</ul>
                 </Section>
             ),
         },
@@ -248,6 +267,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                     {series.organizer && <span className="inline-flex items-center gap-1.5"><User className="h-4 w-4" />{series.organizer}</span>}
                     {official && <a href={official} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-indigo-700 hover:underline dark:text-indigo-300"><Globe className="h-4 w-4" />Official site<ExternalLink className="h-3 w-3" /></a>}
                 </div>
+                <SiteStatus editionId={edition.id} lastCrawledAt={edition.last_crawled_at} crawlError={edition.crawl_error} hasWebsite={!!official} />
             </header>
 
             {data.missing.length > 0 && (
@@ -260,12 +280,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                 </div>
             )}
 
-            {data.changes.length > 0 && (
-                <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-sm dark:border-indigo-900 dark:bg-indigo-950">
-                    <p className="font-medium">{data.changes.length} detected change{data.changes.length === 1 ? '' : 's'} waiting for review</p>
-                    <ul className="mt-1 space-y-0.5 text-muted-foreground">{data.changes.map((c) => <li key={c.id}>{FIELD_LABELS[c.field_key] ?? c.field_key}: {displayValue(c.old_value)} → {displayValue(c.new_value)}</li>)}</ul>
-                </div>
-            )}
+            <ChangesReview changes={data.changes} sources={sourceMap} />
 
             {data.siblings.length > 1 && (
                 <nav aria-label="Other editions" className="flex gap-2 overflow-x-auto pb-1">

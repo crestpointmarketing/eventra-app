@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costTotals, daysUntil, editionDateLabel, editionLocationLabel, editionTiming, formatMoney, safeHttpUrl } from '../src/lib/atlas/types'
-import { EXTRACTION_JSON_SCHEMA, extractionIsEmpty, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
+import { EXTRACTION_JSON_SCHEMA, dateInQuote, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
+import { nextCrawlAt, planMerge } from '../src/lib/atlas/merge'
+import { pickSitePages } from '../src/lib/atlas/site-pages'
 import { DEFAULT_FILTERS, filterAtlas, filtersFromParams, filtersToParams, participationBucket } from '../src/lib/atlas/filter'
 
 const today = '2026-12-07'
@@ -167,4 +169,102 @@ test('the structured-output schema is strict all the way down', () => {
         if (node.items) walk(node.items, `${path}[]`)
     }
     walk(EXTRACTION_JSON_SCHEMA, 'root')
+})
+
+const located = (value: unknown, quote = 'q') => ({ value, quote, page: 1 })
+const emptyExtraction = { summary: null, edition: {}, audience: {}, logistics: {}, packages: [], deadlines: [], tickets: [], contacts: [], dropped: 0, truncated: false }
+const state = (over: Record<string, any> = {}) => ({
+    edition: { start_date: null, end_date: null, date_precision: 'tba', status: 'tba', city: 'Boston', venue: null, ...over.edition },
+    audience: null, logistics: null, packages: [{ name: 'Gold' }], deadlines: [{ deadline_type: 'cfp', due_date: '2027-03-01' }], tickets: [],
+    contacts: [{ name: 'Amy Butler', email: null }], pendingChanges: [] as { field_key: string; new_value: unknown }[],
+    ...Object.fromEntries(Object.entries(over).filter(([k]) => k !== 'edition')),
+})
+
+test('a crawl fills blanks, proposes changes for review and adds only new items', () => {
+    const plan = planMerge(state(), {
+        ...emptyExtraction,
+        edition: { start_date: located('2027-10-26'), end_date: located('2027-10-28'), city: located('Cambridge'), venue: located('Hynes') },
+        audience: { expected_attendees: located(800) },
+        packages: [{ name: 'gold ', package_type: 'sponsorship', benefits: [], ...located(null) }, { name: 'Silver', package_type: 'sponsorship', benefits: [], ...located(null) }] as any,
+        deadlines: [{ deadline_type: 'cfp', due_date: '2027-03-01', ...located(null) }, { deadline_type: 'move_in', due_date: '2027-10-25', ...located(null) }] as any,
+        contacts: [{ name: 'amy butler', role: 'exhibits', ...located(null) }, { name: 'Tom', role: 'sales', ...located(null) }] as any,
+    })
+    assert.deepEqual(plan.editionPatch, { start_date: '2027-10-26', end_date: '2027-10-28', venue: 'Hynes', date_precision: 'exact', status: 'announced' })
+    assert.deepEqual(plan.changes.map((c) => [c.field_key, c.old_value, c.new_value, c.severity]), [['city', 'Boston', 'Cambridge', 'high']])
+    assert.deepEqual(plan.audiencePatch, { expected_attendees: 800 })
+    assert.deepEqual(plan.packages.map((p) => p.name), ['Silver'])
+    assert.deepEqual(plan.deadlines.map((d) => d.deadline_type), ['move_in'])
+    assert.deepEqual(plan.contacts.map((c) => c.name), ['Tom'])
+    assert.equal(plan.facts.filter((f) => !f.current).length, 1)
+})
+
+test('a crawl never writes an end date before the start, and never repeats a pending change', () => {
+    const plan = planMerge(state({ edition: { start_date: '2027-11-06', end_date: null, date_precision: 'exact', status: 'announced', city: 'Boston' }, pendingChanges: [{ field_key: 'city', new_value: 'Cambridge' }] }), {
+        ...emptyExtraction,
+        edition: { end_date: located('2027-11-01'), city: located('Cambridge') },
+    })
+    assert.deepEqual(plan.editionPatch, {})
+    assert.deepEqual(plan.changes, [])
+    assert.equal(plan.facts.length, 0)
+    const same = planMerge(state(), { ...emptyExtraction, edition: { city: located('  boston ') } })
+    assert.deepEqual([same.editionPatch, same.changes], [{}, []])
+})
+
+test('crawls come more often as an event approaches and stop after it ends', () => {
+    const now = new Date('2026-12-07T12:00:00Z')
+    const days = (d: Date | null) => d && Math.round((d.getTime() - now.getTime()) / 86_400_000)
+    assert.equal(days(nextCrawlAt({ start_date: '2027-08-03', end_date: '2027-08-05', date_precision: 'exact' }, now)), 30)
+    assert.equal(days(nextCrawlAt({ start_date: '2027-04-05', end_date: null, date_precision: 'exact' }, now)), 14)
+    assert.equal(days(nextCrawlAt({ start_date: '2027-01-20', end_date: null, date_precision: 'exact' }, now)), 7)
+    assert.equal(days(nextCrawlAt({ start_date: null, end_date: null, date_precision: 'tba' }, now)), 14)
+    assert.equal(nextCrawlAt({ start_date: '2026-11-07', end_date: '2026-11-11', date_precision: 'exact' }, now), null)
+})
+
+test('site pages: same site only, one per kind, no files or the home page itself', () => {
+    const html = [
+        '<a href="/">Home</a><a href="https://ai4.io/">Home again</a>',
+        '<a href="/sponsor">Become a sponsor</a><a href="/exhibit">Exhibit</a>',
+        '<a href="/agenda">Agenda</a><a href="https://other.com/tickets">Tickets elsewhere</a>',
+        '<a href="/files/prospectus.pdf">Prospectus PDF</a><a href="/pass-options">Get your pass</a>',
+        '<a href="mailto:x@ai4.io">Email</a><a href="/privacy">Privacy</a><a href="/travel#hotel">Hotel &amp; travel</a>',
+    ].join('\n')
+    assert.deepEqual(pickSitePages(html, 'https://ai4.io/'), [
+        { url: 'https://ai4.io/sponsor', kind: 'sponsor' },
+        { url: 'https://ai4.io/pass-options', kind: 'register' },
+        { url: 'https://ai4.io/travel', kind: 'venue' },
+        { url: 'https://ai4.io/agenda', kind: 'agenda' },
+    ])
+    assert.deepEqual(pickSitePages(html, 'not a url'), [])
+})
+
+test('a date must be written in its quote', () => {
+    assert.equal(dateInQuote('2027-08-02', 'August 2-5, 2027'), true)
+    assert.equal(dateInQuote('2027-08-05', 'August 2-5, 2027'), true)
+    assert.equal(dateInQuote('2027-08-01', 'Arrive by the afternoon of Sunday, August 1st'), true)
+    assert.equal(dateInQuote('2027-10-26', 'Set-up: Tuesday 26 October, 1–4 PM'), true)
+    assert.equal(dateInQuote('2027-10-26', 'Set-up: Tue 26 Oct.'), true)
+    assert.equal(dateInQuote('2027-08-02', 'Deadline 8/2/2027'), true)
+    assert.equal(dateInQuote('2027-08-02', 'Deadline 2027-08-02'), true)
+    assert.equal(dateInQuote('2027-07-01', 'Block closes [INSERT 2027 DATE] or when sold out'), false)
+    assert.equal(dateInQuote('2027-08-02', 'August 12-15, 2027'), false)
+    assert.equal(dateInQuote('2027-05-03', 'Mayor’s reception on the 3rd'), false)
+    assert.equal(dateInQuote('2027-03-09', 'March 9-10, 2027'), true)
+})
+
+test('attendee passes found among packages are moved to tickets', () => {
+    assert.equal(isAttendeePass('Standard Pass'), true)
+    assert.equal(isAttendeePass('Gov, Academic, & Non-Profit Pass'), true)
+    assert.equal(isAttendeePass('Exhibitor pass add-on'), false)
+    assert.equal(isAttendeePass('Gold Sponsor'), false)
+    assert.equal(isAttendeePass('Compass Partner'), false)
+    const text = '[[page 1]]\nStandard Pass $1,595 $3,395\nGold Sponsor - $25,000'
+    const { raw } = parseRawExtraction({
+        packages: [
+            { name: 'Standard Pass', package_type: 'other', price: 1595, currency: 'USD', benefits: [], quote: 'Standard Pass $1,595' },
+            { name: 'Gold Sponsor', package_type: 'sponsorship', price: 25000, currency: 'USD', benefits: [], quote: 'Gold Sponsor - $25,000' },
+        ],
+    })
+    const e = verifyExtraction(raw, text)
+    assert.deepEqual(e.packages.map((p) => p.name), ['Gold Sponsor'])
+    assert.deepEqual(e.tickets.map((t) => [t.name, t.price]), [['Standard Pass', 1595]])
 })
