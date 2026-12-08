@@ -45,6 +45,7 @@ const RATE_LIMITS = {
 }
 
 export type AIFeature =
+    | 'event_site_refresh'
     | 'lead_scoring'
     | 'lead_summary'
     | 'content_generation'
@@ -70,7 +71,7 @@ export interface AIUsageRecord {
 /**
  * Calculate cost based on token usage and model
  */
-function calculateCost(
+export function calculateCost(
     model: keyof typeof PRICING,
     promptTokens: number,
     completionTokens: number

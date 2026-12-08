@@ -411,16 +411,9 @@ export interface EventProfile {
         fitScore: number
         reasoning: string
     }>
-    budgetBreakdown: {
-        venue: { percentage: number; recommendation: string }
-        marketing: { percentage: number; recommendation: string }
-        catering: { percentage: number; recommendation: string }
-        technology: { percentage: number; recommendation: string }
-        speakers: { percentage: number; recommendation: string }
-        miscellaneous: { percentage: number; recommendation: string }
-    }
+    budgetBreakdown: Record<string, { percentage: number; recommendation: string }>
     roiInsights: {
-        expectedAttendance: { min: number; max: number }
+        expectedAttendance?: { min: number; max: number }
         leadGenerationPotential: 'low' | 'medium' | 'high' | 'very_high'
         networkingValue: 'low' | 'medium' | 'high' | 'very_high'
         brandAwareness: 'low' | 'medium' | 'high' | 'very_high'

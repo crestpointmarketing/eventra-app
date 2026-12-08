@@ -6,6 +6,7 @@ import { eventraDatabaseUrl } from '@/lib/supabase/project'
 import { fetchPublicText } from '@/lib/security/public-fetch'
 import { pageText } from '@/lib/events/search-research'
 import { EXTRACTION_JSON_SCHEMA, buildExtractionPrompt, parseRawExtraction, verifyExtraction } from './extraction'
+import { calculateCost } from '@/lib/ai/openai-service'
 import { nextCrawlAt, planMerge, type CurrentState } from './merge'
 import { pickSitePages } from './site-pages'
 
@@ -71,7 +72,11 @@ async function currentState(db: SupabaseClient, editionId: string): Promise<Curr
     }
 }
 
-export async function crawlEdition(db: SupabaseClient, e: Claimed): Promise<CrawlOutcome> {
+/**
+ * `usageUserId`: the member who asked for this read; the AI cost is recorded against them.
+ * Scheduled crawls have no member, and ai_usage requires one, so they are not recorded yet.
+ */
+export async function crawlEdition(db: SupabaseClient, e: Claimed, usageUserId?: string): Promise<CrawlOutcome> {
     const outcome: CrawlOutcome = { edition: e.edition_name, pages: 0, changedPages: 0, filled: 0, changes: 0, added: 0 }
     const home = await fetchPage(e.url)
     const pages = [{ url: home.url, text: pageText(home.text) }]
@@ -100,6 +105,15 @@ export async function crawlEdition(db: SupabaseClient, e: Claimed): Promise<Craw
         response_format: { type: 'json_schema', json_schema: { name: 'event_site_facts', strict: true, schema: EXTRACTION_JSON_SCHEMA } },
         messages: buildExtractionPrompt({ editionName: e.edition_name, year: e.year, startDate: e.start_date, docType: 'official website', text, source: 'website' }),
     })
+    if (usageUserId && response.usage) {
+        const { error } = await db.from('ai_usage').insert({
+            user_id: usageUserId, feature: 'event_site_refresh', model: 'gpt-4o-mini',
+            prompt_tokens: response.usage.prompt_tokens, completion_tokens: response.usage.completion_tokens, total_tokens: response.usage.total_tokens,
+            estimated_cost: calculateCost('gpt-4o-mini', response.usage.prompt_tokens, response.usage.completion_tokens),
+            request_data: { edition_id: e.edition_id }, status: 'success',
+        })
+        if (error) console.error('Failed to record AI usage for a site refresh:', error.message)
+    }
     let raw: unknown = null
     try { raw = JSON.parse(response.choices[0]?.message?.content ?? '') } catch { /* handled below */ }
     if (!raw || typeof raw !== 'object') throw new Error('The AI returned an unusable answer')
@@ -183,7 +197,7 @@ export async function runAtlasCrawl(options: { limit?: number } = {}) {
  * Re-reads one edition now. Uses the same claim as the scheduler, so a refresh and an hourly run
  * never process the same edition at once, and past editions are refused for the same reason.
  */
-export async function refreshEditionFromSite(editionId: string): Promise<CrawlOutcome | { refused: string }> {
+export async function refreshEditionFromSite(editionId: string, userId: string): Promise<CrawlOutcome | { refused: string }> {
     const db = admin()
     const { data: info } = await db.from('event_editions').select('id,status,start_date,end_date,date_precision,edition_url,series:event_series(website_url)').eq('id', editionId).single()
     if (!info) return { refused: 'Event not found' }
@@ -199,7 +213,7 @@ export async function refreshEditionFromSite(editionId: string): Promise<CrawlOu
     if (!e) return { refused: 'This event is being read right now. Try again in a few minutes.' }
     const now = new Date()
     try {
-        const outcome = await crawlEdition(db, e)
+        const outcome = await crawlEdition(db, e, userId)
         const { data: dates } = await db.from('event_editions').select('start_date,end_date,date_precision').eq('id', editionId).single()
         await db.from('event_editions').update({
             last_crawled_at: now.toISOString(), crawl_error: null, crawl_lease_until: null,
