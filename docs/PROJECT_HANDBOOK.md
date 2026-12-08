@@ -431,6 +431,10 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 **常见改动**：改额度规则 → `submit_trip_request` 和 `policyIssues` 两处同步改；加费用类型 → 迁移里 `kind` 的 CHECK + `plan.ts` 的 `TripItemKind` / `KIND_LABELS`。
 
+**和展会库、Discover 的关系**：Discover 导入的活动由数据库触发器自动加进展会库（迁移 `20261208040000`），活动页右上有 Eventra Library 链接；手工建的活动点「Add to Library」。官方酒店来自三条路：成员手工录入、官网抓取（先读 hotel/housing/accommodation 页）、上传资料审核（`apply_atlas_document` 写入，已有同名酒店不覆盖）。
+
+**公司资料**（迁移 `20261208030000`）：每家公司一份 `company_intelligence`，成员都能读写，`user_id` 是最后修改人；`getCompanyContext()` 读的就是这一份。线索评分没有公司资料时返回 409 并提示去填写，绝不用替代资料。
+
 ---
 
 ## 9. 活动搜索流水线（最复杂的部分）
@@ -583,6 +587,10 @@ export async function POST(request: NextRequest) {
 
 | PR | 内容 |
 |---|---|
+| #46 | Discover 导入的活动自动进展会库（触发器 `events_link_library` → `link_event_to_library`：按搜索键、官网域名、系列名+主办方匹配；同一届已属于别的活动则不重复建）；活动页 Eventra Library 链接 / Add to Library |
+| #45 | `src/types/database.ts` 改为从生产库生成（`npm run db:types`），客户端暂未切到带类型的泛型 |
+| #44 | 公司资料改为每家公司一份共享（`company_intelligence.organization_id`）；线索评分改用公司资料，不再用内置的假资料；资料接口只写白名单字段 |
+| #43 | 官网和上传资料自动提取官方酒店（`edition_hotels`），抓取先读住宿页；定时抓取记录 AI 用量（`ai_usage.user_id` 可为空） |
 | #41 | 出差申请：组织与差旅政策、官方酒店、申请 / 审批 / 办理流程与页面（迁移 20261208010000 已应用到生产库）|
 | #39 | 展会库改名 Eventra Library，页面地址 `/library`（`/atlas` 永久跳转）|
 | #36–#38、#40 | 上传资料与当前展会不符时警告；抓取不再重复提出已驳回的变更；R0 小修（管理员删文件、参展方预算分类、AI 估算标注）|
