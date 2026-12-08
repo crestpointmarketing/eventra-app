@@ -3,7 +3,8 @@ const KINDS: { kind: string; pattern: RegExp }[] = [
     { kind: 'sponsor', pattern: /sponsor|exhibit|prospectus|partner|booth/i },
     { kind: 'dates', pattern: /key[-_ ]?dates|deadline|important[-_ ]?dates|call[-_ ]?for|cfp|speak[-_ ]?at|submit/i },
     { kind: 'register', pattern: /regist|ticket|pricing|prices|\bpass(es)?\b|attend/i },
-    { kind: 'venue', pattern: /venue|travel|hotel|accommodation|location|getting[-_ ]?there/i },
+    { kind: 'hotel', pattern: /hotel|housing|accommodation|lodging|room[-_ ]?block/i },
+    { kind: 'venue', pattern: /venue|travel|location|getting[-_ ]?there/i },
     { kind: 'agenda', pattern: /agenda|program|schedule|speakers?/i },
     { kind: 'about', pattern: /about|faq|overview/i },
 ]
@@ -17,7 +18,7 @@ function decode(text: string) {
  * Same-site links from a home page, at most one per kind and `max` in total, never the page itself.
  * Kinds are judged by both the address and the link text.
  */
-export function pickSitePages(html: string, base: string, max = 5): { url: string; kind: string }[] {
+export function pickSitePages(html: string, base: string, max = 6): { url: string; kind: string }[] {
     let origin: URL
     try { origin = new URL(base) } catch { return [] }
     const host = origin.hostname.replace(/^www\./, '')

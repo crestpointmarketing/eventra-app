@@ -9,6 +9,8 @@ export interface CurrentState {
     deadlines: { deadline_type: string; due_date: string }[]
     tickets: { name: string }[]
     contacts: { name: string; email: string | null }[]
+    /** Official hotels already listed (absent = none). */
+    hotels?: { name: string }[]
     /** Changes still waiting for review or already dismissed: a crawl never proposes either again. */
     knownChanges: { field_key: string; new_value: unknown }[]
 }
@@ -24,6 +26,7 @@ export interface MergePlan {
     deadlines: Extraction['deadlines']
     tickets: Extraction['tickets']
     contacts: Extraction['contacts']
+    hotels: Extraction['hotels']
 }
 
 const empty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)
@@ -53,7 +56,7 @@ const REVIEWED: Record<string, 'high' | 'medium' | 'low'> = {
 }
 
 export function planMerge(current: CurrentState, x: Extraction): MergePlan {
-    const plan: MergePlan = { editionPatch: {}, audiencePatch: {}, logisticsPatch: {}, facts: [], changes: [], packages: [], deadlines: [], tickets: [], contacts: [] }
+    const plan: MergePlan = { editionPatch: {}, audiencePatch: {}, logisticsPatch: {}, facts: [], changes: [], packages: [], deadlines: [], tickets: [], contacts: [], hotels: [] }
     const pending = new Set(current.knownChanges.map((c) => `${c.field_key}=${norm(c.new_value)}`))
 
     const consider = (group: 'edition' | 'audience' | 'logistics', patch: Record<string, unknown>, now: Record<string, unknown> | null) => {
@@ -114,6 +117,14 @@ export function planMerge(current: CurrentState, x: Extraction): MergePlan {
     const ticketNames = current.tickets.map((t) => t.name.trim().toLowerCase())
     plan.tickets = x.tickets.filter((t) => !known(ticketNames, t.name))
     plan.contacts = x.contacts.filter((c) => !current.contacts.some((k) => k.name.trim().toLowerCase() === c.name.trim().toLowerCase() || (!!c.email && !!k.email && k.email.toLowerCase() === c.email.toLowerCase())))
+    const hotelNames = (current.hotels ?? []).map((h) => h.name.trim().toLowerCase())
+    const seenHotels = new Set<string>()
+    plan.hotels = (x.hotels ?? []).filter((h) => {
+        const key = h.name.trim().toLowerCase()
+        if (known(hotelNames, h.name) || seenHotels.has(key)) return false
+        seenHotels.add(key)
+        return true
+    })
     return plan
 }
 

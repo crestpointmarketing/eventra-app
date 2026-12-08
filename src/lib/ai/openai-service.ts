@@ -46,6 +46,7 @@ const RATE_LIMITS = {
 
 export type AIFeature =
     | 'event_site_refresh'
+    | 'event_site_crawl'
     | 'lead_scoring'
     | 'lead_summary'
     | 'content_generation'

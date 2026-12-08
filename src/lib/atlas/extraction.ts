@@ -37,6 +37,10 @@ const ITEMS = {
     deadlines: z.object({ deadline_type: z.enum(DEADLINE_TYPES), label: nullish(text(200)), due_date: isoDate, quote }),
     tickets: z.object({ name: text(200), price: nullish(money), currency: nullish(currency), includes: nullish(text(500)), quote }),
     contacts: z.object({ name: text(200), role: z.enum(CONTACT_ROLES), title: nullish(text(200)), email: nullish(z.string().email().max(200)), phone: nullish(text(60)), quote }),
+    hotels: z.object({
+        name: text(200), address: nullish(text(300)), nightly_rate: nullish(money), currency: nullish(currency),
+        booking_url: nullish(z.string().url().max(500)), booking_deadline: nullish(isoDate), distance_note: nullish(text(200)), quote,
+    }),
 }
 
 type FactGroup = Record<string, { value: unknown; quote: string }>
@@ -49,6 +53,7 @@ export interface RawExtraction {
     deadlines: z.infer<typeof ITEMS.deadlines>[]
     tickets: z.infer<typeof ITEMS.tickets>[]
     contacts: z.infer<typeof ITEMS.contacts>[]
+    hotels: z.infer<typeof ITEMS.hotels>[]
 }
 
 /** Light clean-up before validation: blanks become null, "usd" becomes "USD". */
@@ -105,7 +110,7 @@ export function parseRawExtraction(input: unknown): { raw: RawExtraction; invali
         raw: {
             summary: typeof data.summary === 'string' ? data.summary.slice(0, 1000) : null,
             edition: facts('edition'), audience: facts('audience'), logistics: facts('logistics'),
-            packages: list('packages', 60), deadlines: list('deadlines', 60), tickets: list('tickets', 40), contacts: list('contacts', 40),
+            packages: list('packages', 60), deadlines: list('deadlines', 60), tickets: list('tickets', 40), contacts: list('contacts', 40), hotels: list('hotels', 20),
         },
         invalid,
     }
@@ -137,6 +142,12 @@ export const EXTRACTION_JSON_SCHEMA = strictObject({
     deadlines: { type: 'array', items: strictObject({ deadline_type: { type: 'string', enum: [...DEADLINE_TYPES] }, label: nul('string'), due_date: { type: 'string' }, quote: { type: 'string' } }) },
     tickets: { type: 'array', items: strictObject({ name: { type: 'string' }, price: nul('number'), currency: nul('string'), includes: nul('string'), quote: { type: 'string' } }) },
     contacts: { type: 'array', items: strictObject({ name: { type: 'string' }, role: { type: 'string', enum: [...CONTACT_ROLES] }, title: nul('string'), email: nul('string'), phone: nul('string'), quote: { type: 'string' } }) },
+    hotels: {
+        type: 'array', items: strictObject({
+            name: { type: 'string' }, address: nul('string'), nightly_rate: nul('number'), currency: nul('string'),
+            booking_url: nul('string'), booking_deadline: nul('string'), distance_note: nul('string'), quote: { type: 'string' },
+        }),
+    },
 })
 
 export interface Located { quote: string; page: number | null }
@@ -150,6 +161,8 @@ export interface Extraction {
     deadlines: (Omit<RawExtraction['deadlines'][number], 'quote'> & Located)[]
     tickets: (Omit<RawExtraction['tickets'][number], 'quote'> & Located)[]
     contacts: (Omit<RawExtraction['contacts'][number], 'quote'> & Located)[]
+    /** Official hotels. Absent on extractions stored before hotels were read. */
+    hotels: (Omit<RawExtraction['hotels'][number], 'quote'> & Located)[]
     /** Proposals removed because their quote or number was not found in the document. */
     dropped: number
     truncated: boolean
@@ -333,9 +346,27 @@ export function verifyExtraction(raw: RawExtraction, documentText: string, trunc
         deadlines: keepList(raw.deadlines, (d) => dateFitsEdition(d.due_date, editionYear) && dateInQuote(d.due_date, d.quote) && deadlineFitsEdition(d.due_date, d.quote, { ...target, year: editionYear })),
         tickets: keepList(tickets, (t) => (t.price == null || numberInQuote(t.price, t.quote)) && (t.price == null || !!t.currency)),
         contacts: keepList(raw.contacts, (c) => !c.email || normalizeForMatch(documentText).includes(c.email.toLowerCase())),
+        hotels: keepList(raw.hotels ?? [], (h) => hotelSupported(h, documentText, editionYear)).map((h) => ({
+            ...h,
+            // A booking link is kept only when the page or document actually contains it.
+            booking_url: h.booking_url && documentText.includes(h.booking_url) ? h.booking_url : null,
+        })),
         dropped,
         truncated,
     }
+}
+
+/**
+ * An official hotel must be named in its quote, and any rate or book-by date must be stated
+ * there too (a rate without a currency is not a rate).
+ */
+export function hotelSupported(h: { name: string; nightly_rate?: number | null; currency?: string | null; booking_deadline?: string | null; quote: string }, documentText: string, editionYear?: number) {
+    const quote = normalizeForMatch(h.quote)
+    const word = normalizeForMatch(h.name).split(' ').find((w) => w.length >= 4 && !['hotel', 'resort', 'suites', 'the'].includes(w))
+    if (word && !quote.includes(word)) return false
+    if (h.nightly_rate != null && (!h.currency || !numberInQuote(h.nightly_rate, h.quote))) return false
+    if (h.booking_deadline && (!dateInQuote(h.booking_deadline, h.quote) || !dateFitsEdition(h.booking_deadline, editionYear))) return false
+    return documentText.length > 0
 }
 
 // ------------------------------------------------- which event a file is about --
@@ -400,7 +431,7 @@ export function checkDocumentEvent(
 
 export function extractionIsEmpty(e: Extraction) {
     return !Object.keys(e.edition).length && !Object.keys(e.audience).length && !Object.keys(e.logistics).length
-        && !e.packages.length && !e.deadlines.length && !e.tickets.length && !e.contacts.length
+        && !e.packages.length && !e.deadlines.length && !e.tickets.length && !e.contacts.length && !(e.hotels ?? []).length
 }
 
 export function buildExtractionPrompt(input: { editionName: string; year: number; startDate: string | null; docType: string; text: string; source?: 'document' | 'website' }) {
@@ -423,6 +454,7 @@ export function buildExtractionPrompt(input: { editionName: string; year: number
                 'Ignore counters that show 0 or a placeholder; they are animations, not facts.',
                 'deadlines: every dated cut-off or step for exhibitors, sponsors or speakers. move_in and move_out are only exhibitor set-up and breakdown, never attendee arrival or departure advice. Leave out any deadline whose date is not written.',
                 "contacts: organizer staff only, not the reader's own company.",
+                'hotels: hotels the organizer names for this event (official, partner or room-block hotels), with the event rate per night and the book-by date only when stated. Not hotels merely described as nearby attractions.',
                 'summary: one or two plain sentences on what the document is and what it covers.',
             ].join('\n'),
         },

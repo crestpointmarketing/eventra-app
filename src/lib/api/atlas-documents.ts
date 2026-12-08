@@ -129,6 +129,7 @@ export interface AcceptPayload {
     deadlines: unknown[]
     tickets: unknown[]
     contacts: unknown[]
+    hotels: unknown[]
 }
 
 export async function acceptExtraction(documentId: string, payload: AcceptPayload) {
