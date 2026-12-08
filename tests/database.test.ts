@@ -426,3 +426,108 @@ test('reviewing a detected change writes the value and its evidence once', async
         await assert.rejects(db.query('SELECT public.review_atlas_change($1,false)', [venue]), /Membership required/)
     } finally { await db.close() }
 })
+
+test('trip requests: supervisor approval, payer booking, company isolation', async () => {
+    const db = await database()
+    const payer = '10000000-0000-4000-8000-000000000004'
+    const admin = '10000000-0000-4000-8000-000000000005'
+    const stranger = '10000000-0000-4000-8000-000000000006'
+    const otherOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000ff'
+    const traveler = colleague, supervisor = owner
+    try {
+        await db.exec(`RESET ROLE;
+            INSERT INTO auth.users(id,email) VALUES('${payer}','payer@example.test'),('${admin}','admin@example.test'),('${stranger}','stranger@example.test');
+            INSERT INTO public.organizations(id,name) VALUES('${otherOrg}','Other Co');
+            INSERT INTO public.eventra_members(user_id,role,organization_id) SELECT '${payer}','member',organization_id FROM public.eventra_members WHERE user_id='${owner}';
+            INSERT INTO public.eventra_members(user_id,role,organization_id) SELECT '${admin}','admin',organization_id FROM public.eventra_members WHERE user_id='${owner}';
+            INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES('${stranger}','admin','${otherOrg}');`)
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year,date_precision,start_date,end_date) VALUES($1,'Ai4 2027',2027,'exact','2027-08-02','2027-08-05') RETURNING id", [series])).rows[0].id
+
+        // The traveler drafts a request; workflow fields cannot be set directly.
+        await asUser(db, traveler)
+        const trip = (await db.query<{ id: string; status: string; currency: string }>(
+            "INSERT INTO public.trip_requests(edition_id,status,version,depart_on,return_on,origin_airport) VALUES($1,'approved',7,'2027-07-28','2027-08-06','DFW') RETURNING id,status,currency", [edition])).rows[0]
+        assert.deepEqual([trip.status, trip.currency], ['draft', 'USD'])
+        await assert.rejects(db.query("UPDATE public.trip_requests SET status='approved' WHERE id=$1", [trip.id]), /submit, decision or cancel/)
+        const item = (kind: string, label: string, unit: number | null, qty: number, occupants: number, amount: number | null) => db.query<{ id: string }>(
+            'INSERT INTO public.trip_request_items(trip_request_id,kind,label,unit_minor,quantity,occupants,amount_minor,booking_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
+            [trip.id, kind, label, unit, qty, occupants, amount, 'paid'])
+        const ticket = (await item('ticket', 'Standard Pass', null, 1, 1, 159500)).rows[0].id
+        // Shared room: $300 a night is within two people's $200 caps; each pays half.
+        const hotel = (await item('hotel', 'Venetian, shared', 30000, 5, 2, 75000)).rows[0].id
+        // Meals: $360 over 6 days is above the $50 a day standard.
+        await item('meals', 'Meals', 6000, 6, 1, 36000)
+        const flight = (await item('flight', 'DFW-LAS', null, 1, 1, null)).rows[0].id
+        assert.equal((await db.query<{ booking_status: string }>('SELECT booking_status FROM public.trip_request_items WHERE id=$1', [ticket])).rows[0].booking_status, 'planned')
+
+        await assert.rejects(db.query('SELECT public.submit_trip_request($1)', [trip.id]), /No supervisor is set/)
+        await assert.rejects(db.query('INSERT INTO public.member_settings(user_id,supervisor_user_id) VALUES($1,$2)', [traveler, supervisor]), /Only an administrator/)
+        await db.query("INSERT INTO public.member_settings(user_id,home_city,home_airport) VALUES($1,'Dallas','DFW')", [traveler])
+        await asUser(db, admin)
+        await db.query('UPDATE public.member_settings SET supervisor_user_id=$2 WHERE user_id=$1', [traveler, supervisor])
+        await assert.rejects(db.query('INSERT INTO public.member_settings(user_id,supervisor_user_id) VALUES($1,$2)', [supervisor, stranger]), /same company/)
+
+        await asUser(db, traveler)
+        await assert.rejects(db.query('SELECT public.submit_trip_request($1)', [trip.id]), /without one/)
+        await db.query('UPDATE public.trip_request_items SET amount_minor=48000 WHERE id=$1', [flight])
+        await assert.rejects(db.query('SELECT public.submit_trip_request($1)', [trip.id]), /reason for the dates/)
+        await db.query("UPDATE public.trip_requests SET date_reason='Pre-show customer workshop', depart_on='2027-07-31' WHERE id=$1", [trip.id])
+        await assert.rejects(db.query('SELECT public.submit_trip_request($1)', [trip.id]), /over the company policy/)
+        const submitted = (await db.query<{ r: { version: number; total_minor: number; over_policy: boolean } }>("SELECT public.submit_trip_request($1,'Team dinner with a customer') AS r", [trip.id])).rows[0].r
+        assert.equal(submitted.version, 1)
+        assert.equal(submitted.total_minor, 159500 + 75000 + 36000 + 48000)
+        assert.equal(submitted.over_policy, true)
+        // Submitted: the traveler can no longer edit.
+        assert.equal((await db.query("UPDATE public.trip_requests SET notes='x' WHERE id=$1", [trip.id])).affectedRows, 0)
+        await assert.rejects(db.query("INSERT INTO public.trip_request_items(trip_request_id,kind,label,amount_minor) VALUES($1,'other','Late add',100)", [trip.id]), /row-level security/)
+        await assert.rejects(db.query("SELECT public.decide_trip_request($1,1,'approved')", [trip.id]), /your own request/)
+
+        // Another company sees nothing and cannot act.
+        await asUser(db, stranger)
+        assert.equal((await db.query('SELECT * FROM public.trip_requests')).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.trip_request_items')).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.member_settings')).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.list_org_members()')).rows.length, 1)
+        await assert.rejects(db.query("SELECT public.decide_trip_request($1,1,'approved')", [trip.id]), /not found/)
+        // The payer does not see it before approval.
+        await asUser(db, payer)
+        assert.equal((await db.query('SELECT * FROM public.trip_requests')).rows.length, 0)
+
+        await asUser(db, supervisor)
+        assert.equal((await db.query('SELECT * FROM public.trip_requests')).rows.length, 1)
+        await assert.rejects(db.query("SELECT public.decide_trip_request($1,1,'returned')", [trip.id]), /Say why/)
+        await assert.rejects(db.query("SELECT public.decide_trip_request($1,2,'approved')", [trip.id]), /changed since you opened it/)
+        await db.query("SELECT public.decide_trip_request($1,1,'approved','OK')", [trip.id])
+        await assert.rejects(db.query("SELECT public.decide_trip_request($1,1,'approved')", [trip.id]), /not waiting for a decision/)
+
+        await asUser(db, traveler)
+        assert.equal((await db.query('UPDATE public.organizations SET payer_user_id=$1', [traveler])).affectedRows, 0)
+        await asUser(db, admin)
+        await db.query('UPDATE public.organizations SET payer_user_id=$1', [payer])
+        await assert.rejects(db.query('UPDATE public.organizations SET payer_user_id=$1', [stranger]), /payer must be a member/)
+
+        await asUser(db, payer)
+        assert.equal((await db.query('SELECT * FROM public.trip_requests')).rows.length, 1)
+        await assert.rejects(db.query("SELECT public.record_trip_booking($1,'paid')", [ticket]), /amount actually paid/)
+        assert.equal((await db.query<{ s: string }>("SELECT public.record_trip_booking($1,'booked',null,'REG-1') AS s", [ticket])).rows[0].s, 'booking')
+        // Booking fields only change through record_trip_booking.
+        assert.equal((await db.query('UPDATE public.trip_request_items SET actual_minor=1 WHERE id=$1', [hotel])).affectedRows, 0)
+
+        await asUser(db, traveler)
+        await assert.rejects(db.query('SELECT public.withdraw_trip_request($1)', [trip.id]), /Booking has started/)
+        await db.query("SELECT public.cancel_trip_request($1,'Event moved')", [trip.id])
+        const after = (await db.query<{ id: string; booking_status: string }>('SELECT id, booking_status FROM public.trip_request_items')).rows
+        assert.equal(after.find((r) => r.id === ticket)?.booking_status, 'booked')
+        assert.equal(after.find((r) => r.id === hotel)?.booking_status, 'cancelled')
+        assert.equal((await db.query<{ status: string }>('SELECT status FROM public.trip_requests WHERE id=$1', [trip.id])).rows[0].status, 'cancelled')
+        // A new request for the same edition is allowed once the old one is cancelled, but only one live one.
+        await db.query('INSERT INTO public.trip_requests(edition_id) VALUES($1)', [edition])
+        await assert.rejects(db.query('INSERT INTO public.trip_requests(edition_id) VALUES($1)', [edition]), /duplicate key/)
+
+        await asUser(db, supervisor)
+        const approvals = (await db.query<{ version: number; decision: string; total_minor: string; over_policy: boolean }>('SELECT version, decision, total_minor, over_policy FROM public.trip_approvals')).rows
+        assert.deepEqual(approvals.map((a) => [a.version, a.decision, Number(a.total_minor), a.over_policy]), [[1, 'approved', 318500, true]])
+    } finally { await db.close() }
+})

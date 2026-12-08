@@ -2,13 +2,14 @@
 
 import { use, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { AlertTriangle, ArrowLeft, CalendarDays, ExternalLink, Globe, MapPin, Pencil, User } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CalendarDays, ExternalLink, Globe, MapPin, Pencil, Plane, User } from 'lucide-react'
 import { useAtlasEdition } from '@/hooks/useAtlas'
 import { MissingBadge, ParticipationBadge, StatusBadge } from '@/components/atlas/atlas-badges'
 import { ParticipationPanel } from '@/components/atlas/participation-panel'
 import { EditionEditDialog } from '@/components/atlas/edition-edit-dialog'
 import { DocumentsSection } from '@/components/atlas/documents-section'
 import { ChangesReview, SiteStatus } from '@/components/atlas/site-sync'
+import { OfficialHotels } from '@/components/trips/official-hotels'
 import { Button } from '@/components/ui/button'
 import { formatDateOnly, localDateKey } from '@/lib/date-only'
 import {
@@ -273,7 +274,12 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                         <div className="flex flex-wrap items-center gap-2"><StatusBadge status={edition.status} /><MissingBadge count={data.missing.length} /></div>
                         <h1 className="break-words text-2xl font-semibold sm:text-3xl">{edition.name}</h1>
                     </div>
-                    <Button variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-4 w-4" />Edit details</Button>
+                    <div className="flex flex-wrap gap-2">
+                        {(edition.date_precision !== 'exact' || (edition.end_date ?? edition.start_date ?? '9999') >= localDateKey()) && edition.attendance_mode !== 'online' && (
+                            <Button asChild><Link href={`/trips/new?edition=${edition.id}`}><Plane className="mr-1.5 h-4 w-4" />Plan a trip</Link></Button>
+                        )}
+                        <Button variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-4 w-4" />Edit details</Button>
+                    </div>
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5"><CalendarDays className="h-4 w-4" />{editionDateLabel(edition)}</span>
@@ -329,6 +335,8 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                     </Section>
 
                     <DocumentsSection detail={data} />
+
+                    {edition.attendance_mode !== 'online' && <OfficialHotels editionId={edition.id} hotelNotes={data.logistics?.hotel_notes} />}
 
                     {optional.filter((o) => o.filled).map((o) => <div key={o.key}>{o.node}</div>)}
 
