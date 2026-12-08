@@ -50,7 +50,7 @@ Discover（AI 搜索 + 官网证据核验）
 |---|---|---|---|
 | Discover | `/discover?view=discover` | `components/events/find-events-view.tsx` | AI 活动搜索；两种模式：Discover events / Find a specific event |
 | My Events | `/discover?view=portfolio`（默认） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
-| Event Atlas | `/atlas`、`/atlas/[id]` | `app/(dashboard)/atlas/*`、`components/atlas/*` | 展会库：每届展会的全部信息、上传资料解析、官网抓取、公司参与与费用（见 8.4） |
+| Eventra Library | `/library`、`/library/[id]`（旧地址 `/atlas` 永久跳转） | `app/(dashboard)/library/*`、`components/atlas/*` | 展会库：每届展会的全部信息、上传资料解析、官网抓取、公司参与与费用（见 8.4） |
 | Review | `/discover?view=review` | `components/events/review-queue-view.tsx` | 搜索结果审核队列（批准/拒绝） |
 | Overview | `/dashboard` | `app/(dashboard)/dashboard/page.tsx` | 周/月/年日历（.ics 导出）、统计卡 |
 | Leads | `/leads`、`/leads/[id]` | `app/(dashboard)/leads/...` | 线索列表、详情、AI、邮件 |
@@ -255,7 +255,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 | `saved_search_results` | 收藏的搜索结果 | `user_id`、`job_id`、`result_id`、`result`（快照，≤256KB）；仅本人可见 |
 | `ai_usage` / `ai_insights` / `ai_request_limits` | AI 调用日志 / 缓存洞察 / 配额计数 | 配额只能经 `consume_ai_request()` 修改 |
 
-**展会库（Event Atlas，迁移 `20261207010000`–`050000`，页面与流程见 8.4）。** 两层：展会本身的客观信息（与是否参加无关）和公司自己的参与记录。
+**展会库（Eventra Library，原名 Event Atlas；代码、表、API 仍用 `atlas` 前缀，迁移 `20261207010000`–`050000`，页面与流程见 8.4）。** 两层：展会本身的客观信息（与是否参加无关）和公司自己的参与记录。
 
 | 表 | 用途 |
 |---|---|
@@ -376,13 +376,15 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 - **公司信息** `settings/company-intelligence`：三个页签，30 秒自动存草稿；被部分 AI 服务注入为系统提示（`lib/ai/company-context.ts`）。
 - **Reports** `analytics/`：客户端从 events + leads 计算，无日期范围/导出。
 
-### 8.4 展会库 Event Atlas（`/atlas`、`/atlas/[id]`）
+### 8.4 展会库 Eventra Library（`/library`、`/library/[id]`）
+
+2026-12-08 由 Event Atlas 改名（与竞品 ExhibitHub 的 “Atlas Event Database” 撞名）。只改了界面文字和页面地址；表名、`lib/atlas/*`、`/api/atlas/*`、cron 路径和存储桶仍叫 atlas，不要为改名去动它们。
 
 设计文档在仓库外（Claude Docs「Eventra AI 展会库」）。数据表见 6.1 的展会库表格。
 
 **页面**
-- `/atlas`（`app/(dashboard)/atlas/page.tsx`）：Upcoming / Past / Dates TBA / All 标签；搜索、参与情况、类别、年份、「缺必填信息」「有待审核更新」筛选；筛选写在 URL（`lib/atlas/filter.ts`）。
-- `/atlas/[id]`：一届展会的全部信息。有数据的分组显示成卡片，没有数据的分组合成一行「Not collected yet」。右侧是公司层（`participation-panel.tsx`：参与方式、阶段、费用，管理员才显示删除）和主办方联系人。编辑展会信息用 `edition-edit-dialog.tsx`（系列字段对所有届生效，会明确提示）。
+- `/library`（`app/(dashboard)/library/page.tsx`）：Upcoming / Past / Dates TBA / All 标签；搜索、参与情况、类别、年份、「缺必填信息」「有待审核更新」筛选；筛选写在 URL（`lib/atlas/filter.ts`）。
+- `/library/[id]`：一届展会的全部信息。有数据的分组显示成卡片，没有数据的分组合成一行「Not collected yet」。右侧是公司层（`participation-panel.tsx`：参与方式、阶段、费用，管理员才显示删除）和主办方联系人。编辑展会信息用 `edition-edit-dialog.tsx`（系列字段对所有届生效，会明确提示）。
 
 **两条数据来源，规则相同：每个值都必须逐字引用原文**（`lib/atlas/extraction.ts`）
 1. **上传资料**（`documents-section.tsx` → `POST /api/atlas/documents/[id]/parse`）：文件存私有桶 `atlas-documents`（25MB；PDF/Word/Excel/txt/eml/图片）；同一届重复上传同一文件会提示（按 sha256）。合同、发票、平面图和图片只存不读。读取 = `document-text.ts` 抽文本（PDF 带 `[[page N]]` 页码）→ gpt-4o-mini 严格结构化输出（`EXTRACTION_JSON_SCHEMA`）→ `parseRawExtraction` 逐项校验 → `verifyExtraction` 核对引用。结果存 `edition_documents.extraction`，状态 `review`，**人工勾选后**由 RPC `apply_atlas_document` 一次性写入（全有或全无，只能一次）。

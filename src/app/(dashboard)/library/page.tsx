@@ -71,7 +71,7 @@ function AtlasRow({ row }: { row: AtlasListRow }) {
     return (
         <li>
             <Link
-                href={`/atlas/${row.id}`}
+                href={`/library/${row.id}`}
                 className="flex gap-4 rounded-2xl border border-border bg-card p-4 transition-colors hover:border-indigo-300 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:border-indigo-700"
             >
                 <DateBlock row={row} />
@@ -137,7 +137,7 @@ export default function AtlasPage() {
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-8">
             <header className="flex flex-wrap items-end justify-between gap-4">
                 <div className="space-y-1">
-                    <h1 className="flex items-center gap-2 text-2xl font-semibold"><Library className="h-6 w-6 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />Event Atlas</h1>
+                    <h1 className="flex items-center gap-2 text-2xl font-semibold"><Library className="h-6 w-6 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />Eventra Library</h1>
                     <p className="text-sm text-muted-foreground">
                         Everything known about each event, kept separate from whether your company takes part.
                         {data && <> {rows.length} editions of {summary.series} events · we took part in {summary.tookPart} · {summary.needsInfo} still missing required details.</>}
