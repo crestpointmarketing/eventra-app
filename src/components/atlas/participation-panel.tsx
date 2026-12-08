@@ -88,7 +88,7 @@ function ParticipationDialog({ open, onOpenChange, editionId, participation }: {
                 <form onSubmit={submit} className="space-y-4">
                     <DialogHeader>
                         <DialogTitle>{participation ? 'Edit participation' : 'Track this event'}</DialogTitle>
-                        <DialogDescription>OneSource&apos;s own decision and history for this edition. This never changes the public event facts.</DialogDescription>
+                        <DialogDescription>Your company&apos;s own decision and history for this edition. This never changes the public event facts.</DialogDescription>
                     </DialogHeader>
                     <div className="grid gap-4 sm:grid-cols-2">
                         <Field label="How we take part">
@@ -214,7 +214,7 @@ export function ParticipationPanel({ editionId, participation, eventId }: { edit
         <section aria-labelledby="participation-title" className="space-y-4 rounded-2xl border border-border bg-card p-5">
             <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1">
-                    <h2 id="participation-title" className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">OneSource</h2>
+                    <h2 id="participation-title" className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Our participation</h2>
                     <ParticipationBadge participation={participation} />
                 </div>
                 <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
@@ -232,7 +232,7 @@ export function ParticipationPanel({ editionId, participation, eventId }: { edit
                     <Detail label="Relevance" value={participation.relevance_score !== null ? `${participation.relevance_score} / 100` : null} />
                 </dl>
             ) : (
-                <p className="text-sm text-muted-foreground">OneSource has no record for this edition yet. Track it to note whether we plan to go, and to record costs.</p>
+                <p className="text-sm text-muted-foreground">Your company has no record for this edition yet. Track it to note whether we plan to go, and to record costs.</p>
             )}
 
             {linkedEvent && (
