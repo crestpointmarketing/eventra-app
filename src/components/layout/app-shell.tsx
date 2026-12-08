@@ -12,6 +12,7 @@ import {
     FolderOpen,
     HelpCircle,
     LayoutDashboard,
+    Library,
     ListChecks,
     LogOut,
     Mail,
@@ -49,6 +50,7 @@ interface NavItem {
 const MAIN_NAV: NavItem[] = [
     { label: 'Discover', href: '/discover?view=discover', icon: Search, match: ['/discover?view=discover'] },
     { label: 'My Events', href: '/discover?view=portfolio', icon: CalendarRange, match: ['/discover?view=portfolio', '/discover?view=insights', '/events'] },
+    { label: 'Event Atlas', href: '/atlas', icon: Library, match: ['/atlas'] },
     { label: 'Review', href: '/discover?view=review', icon: ClipboardCheck, match: ['/discover?view=review'] },
     { label: 'Overview', href: '/dashboard', icon: LayoutDashboard, match: ['/dashboard'] },
     { label: 'Leads', href: '/leads', icon: Users, match: ['/leads'] },
@@ -68,6 +70,7 @@ const PAGE_TITLES: [string, string][] = [
     ['/discover', 'My Events'],
     ['/events/new', 'Add event'],
     ['/events', 'Event'],
+    ['/atlas', 'Event Atlas'],
     ['/dashboard', 'Overview'],
     ['/leads', 'Leads'],
     ['/tasks', 'Tasks'],

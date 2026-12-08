@@ -51,6 +51,7 @@ export type AIFeature =
     | 'task_suggestions'
     | 'chat_assistant'
     | 'event_insights'
+    | 'document_extraction'
 
 export interface AIUsageRecord {
     user_id?: string
@@ -364,7 +365,10 @@ export async function getAIUsageStats(userId: string, days: number = 7): Promise
 }
 
 /** Used by AI features that need the SDK response shape. */
-export async function trackedChatCompletion(params: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming) {
+export async function trackedChatCompletion(
+    params: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming,
+    options: { feature?: AIFeature; maxTokensCap?: number } = {},
+) {
     const db = await createClient()
     const { data: { user } } = await db.auth.getUser()
     if (!user) throw new Error('Authentication required')
@@ -372,7 +376,7 @@ export async function trackedChatCompletion(params: OpenAI.Chat.ChatCompletionCr
     let response: OpenAI.Chat.ChatCompletion
     try {
         // Inside try: a missing API key makes the client throw synchronously, before any .catch.
-        response = await openai.chat.completions.create({ ...params, max_tokens: Math.min(params.max_tokens ?? 1500, 2000) })
+        response = await openai.chat.completions.create({ ...params, max_tokens: Math.min(params.max_tokens ?? 1500, options.maxTokensCap ?? 2000) })
     } catch (error) {
         const status = (error as { status?: number })?.status
         const unconfigured = !process.env.OPENAI_API_KEY
@@ -380,7 +384,7 @@ export async function trackedChatCompletion(params: OpenAI.Chat.ChatCompletionCr
             : status === 429 ? 'AI provider quota reached. Please try later.'
             : 'AI provider unavailable. Please check its configuration or try later.')
     }
-    if (response.usage) await trackUsage({ user_id: user.id, feature: 'chat_assistant', model: params.model,
+    if (response.usage) await trackUsage({ user_id: user.id, feature: options.feature ?? 'chat_assistant', model: params.model,
         prompt_tokens: response.usage.prompt_tokens, completion_tokens: response.usage.completion_tokens,
         total_tokens: response.usage.total_tokens, estimated_cost: calculateCost(params.model === 'gpt-4o' ? 'gpt-4o' : 'gpt-4o-mini', response.usage.prompt_tokens, response.usage.completion_tokens),
         response_time_ms: Date.now()-started, status: 'success' })
