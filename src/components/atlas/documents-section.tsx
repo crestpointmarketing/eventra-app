@@ -86,6 +86,11 @@ function buildRows(x: StoredExtraction, d: AtlasDetail): Row[] {
         key: `tickets.${i}`, group: 'Tickets', title: t.name, detail: t.price != null && t.currency ? formatMoney(t.price, t.currency) : 'Price not stated',
         quote: t.quote, page: t.page, status: d.tickets.some((e) => norm(e.name) === norm(t.name)) ? 'duplicate' : 'new',
     }))
+    ;(x.hotels ?? []).forEach((h, i) => rows.push({
+        key: `hotels.${i}`, group: 'Official hotels', title: h.name,
+        detail: [h.nightly_rate != null && h.currency ? `${formatMoney(h.nightly_rate, h.currency)} / night` : 'Rate not stated', h.booking_deadline && `book by ${formatDateOnly(h.booking_deadline)}`, h.distance_note].filter(Boolean).join(' · '),
+        quote: h.quote, page: h.page, status: (d.hotels ?? []).some((e) => norm(e.name) === norm(h.name)) ? 'duplicate' : 'new',
+    }))
     x.contacts.forEach((c, i) => rows.push({
         key: `contacts.${i}`, group: 'Organizer contacts', title: c.name, detail: [c.title, c.role, c.email, c.phone].filter(Boolean).join(' · '),
         quote: c.quote, page: c.page, status: d.contacts.some((e) => norm(e.name) === norm(c.name) || (c.email && norm(e.email) === norm(c.email))) ? 'duplicate' : 'new',
@@ -94,7 +99,7 @@ function buildRows(x: StoredExtraction, d: AtlasDetail): Row[] {
 }
 
 function buildPayload(x: StoredExtraction, selected: Set<string>): AcceptPayload {
-    const payload: AcceptPayload = { edition: {}, audience: {}, logistics: {}, facts: [], packages: [], deadlines: [], tickets: [], contacts: [] }
+    const payload: AcceptPayload = { edition: {}, audience: {}, logistics: {}, facts: [], packages: [], deadlines: [], tickets: [], contacts: [], hotels: [] }
     for (const group of ['edition', 'audience', 'logistics'] as const) {
         for (const [field, f] of Object.entries(x[group] ?? {})) {
             if (!selected.has(`${group}.${field}`)) continue
@@ -107,6 +112,7 @@ function buildPayload(x: StoredExtraction, selected: Set<string>): AcceptPayload
     payload.deadlines = x.deadlines.filter((_, i) => selected.has(`deadlines.${i}`))
     payload.tickets = x.tickets.filter((_, i) => selected.has(`tickets.${i}`))
     payload.contacts = x.contacts.filter((_, i) => selected.has(`contacts.${i}`))
+    payload.hotels = (x.hotels ?? []).filter((_, i) => selected.has(`hotels.${i}`))
     return payload
 }
 
@@ -346,7 +352,7 @@ export function DocumentsSection({ detail }: { detail: AtlasDetail }) {
                     {detail.documents.map((d) => {
                         const busy = reading.has(d.id) || d.parse_status === 'parsing'
                         const x = d.extraction as StoredExtraction | null
-                        const proposals = x ? Object.keys(x.edition ?? {}).length + Object.keys(x.audience ?? {}).length + Object.keys(x.logistics ?? {}).length + x.packages.length + x.deadlines.length + x.tickets.length + x.contacts.length : 0
+                        const proposals = x ? Object.keys(x.edition ?? {}).length + Object.keys(x.audience ?? {}).length + Object.keys(x.logistics ?? {}).length + x.packages.length + x.deadlines.length + x.tickets.length + x.contacts.length + (x.hotels ?? []).length : 0
                         return (
                             <li key={d.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
                                 <div className="flex min-w-0 gap-2">

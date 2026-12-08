@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costTotals, daysUntil, editionDateLabel, editionLocationLabel, editionTiming, formatMoney, safeHttpUrl } from '../src/lib/atlas/types'
-import { EXTRACTION_JSON_SCHEMA, checkDocumentEvent, eventNameVariants, dateInQuote, deadlineFitsEdition, mentionsOtherEdition, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
+import { EXTRACTION_JSON_SCHEMA, checkDocumentEvent, eventNameVariants, hotelSupported, dateInQuote, deadlineFitsEdition, mentionsOtherEdition, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
 import { nextCrawlAt, planMerge, samePlace } from '../src/lib/atlas/merge'
 import { pickSitePages } from '../src/lib/atlas/site-pages'
 import { DEFAULT_FILTERS, filterAtlas, filtersFromParams, filtersToParams, participationBucket } from '../src/lib/atlas/filter'
@@ -172,7 +172,7 @@ test('the structured-output schema is strict all the way down', () => {
 })
 
 const located = (value: unknown, quote = 'q') => ({ value, quote, page: 1 })
-const emptyExtraction = { summary: null, edition: {}, audience: {}, logistics: {}, packages: [], deadlines: [], tickets: [], contacts: [], dropped: 0, truncated: false }
+const emptyExtraction = { summary: null, edition: {}, audience: {}, logistics: {}, packages: [], deadlines: [], tickets: [], contacts: [], hotels: [], dropped: 0, truncated: false }
 const state = (over: Record<string, any> = {}) => ({
     edition: { start_date: null, end_date: null, date_precision: 'tba', status: 'tba', city: 'Boston', venue: null, ...over.edition },
     audience: null, logistics: null, packages: [{ name: 'Gold' }], deadlines: [{ deadline_type: 'cfp', due_date: '2027-03-01' }], tickets: [],
@@ -231,7 +231,7 @@ test('site pages: same site only, one per kind, no files or the home page itself
     assert.deepEqual(pickSitePages(html, 'https://ai4.io/'), [
         { url: 'https://ai4.io/sponsor', kind: 'sponsor' },
         { url: 'https://ai4.io/pass-options', kind: 'register' },
-        { url: 'https://ai4.io/travel', kind: 'venue' },
+        { url: 'https://ai4.io/travel', kind: 'hotel' },
         { url: 'https://ai4.io/agenda', kind: 'agenda' },
     ])
     assert.deepEqual(pickSitePages(html, 'not a url'), [])
@@ -380,4 +380,33 @@ test('a file uploaded to the wrong event is caught and the right one suggested',
     assert.deepEqual(checkDocumentEvent('Exhibitor kit for xai4b partners. Ai4 is also nice.', { names: ['HIMSS 2027'] }, others), { mentioned: false, looks_like: null })
     // The edition's own acronym counts as naming it.
     assert.equal(checkDocumentEvent('See you at HIMSS27? No: at HIMSS in Chicago.', { names: ['HIMSS Global Health Conference & Exhibition 2027'] }, others).mentioned, true)
+})
+
+test('official hotels: named in the quote, rates and dates stated there, links only when present', () => {
+    const doc = 'HOTEL Ai4 discounted rate at The Venetian Resort: $159 per night plus $45 resort fee. Book by July 10, 2027 at https://book.passkey.com/go/ai4-2027. Also nearby: the LINQ.'
+    const x = verifyExtraction(parseRawExtraction({
+        hotels: [
+            { name: 'The Venetian Resort', nightly_rate: 159, currency: 'USD', booking_deadline: '2027-07-10', booking_url: 'https://book.passkey.com/go/ai4-2027', quote: 'Ai4 discounted rate at The Venetian Resort: $159 per night plus $45 resort fee. Book by July 10, 2027' },
+            // Invented rate and a link that is not in the text.
+            { name: 'The LINQ Hotel', nightly_rate: 129, currency: 'USD', booking_url: 'https://linq.example/ai4', quote: 'Also nearby: the LINQ' },
+            // Name not in its quote.
+            { name: 'Wynn Las Vegas', quote: 'Ai4 discounted rate' },
+        ],
+    }).raw, doc, false, 0, 2027)
+    assert.deepEqual(x.hotels.map((h) => [h.name, h.nightly_rate, h.booking_deadline, h.booking_url]), [['The Venetian Resort', 159, '2027-07-10', 'https://book.passkey.com/go/ai4-2027']])
+    assert.equal(x.dropped, 2)
+    assert.equal(hotelSupported({ name: 'Venetian', nightly_rate: 159, currency: null, quote: 'Venetian $159' }, doc), false)
+    assert.equal(extractionIsEmpty({ ...x, hotels: x.hotels }), false)
+
+    // A crawl adds only hotels not yet listed, once each.
+    const plan = planMerge({ ...state(), hotels: [{ name: 'the venetian resort' }] } as never, {
+        ...emptyExtraction,
+        hotels: [{ name: 'The Venetian Resort', quote: 'q', page: null }, { name: 'Caesars Forum', quote: 'q', page: null }, { name: 'caesars forum ', quote: 'q', page: null }],
+    } as never)
+    assert.deepEqual(plan.hotels.map((h) => h.name), ['Caesars Forum'])
+})
+
+test('housing pages are read before general venue pages', () => {
+    const html = '<a href="/venue">Venue</a><a href="/housing">Hotels & Housing</a><a href="/sponsor">Sponsor</a>'
+    assert.deepEqual(pickSitePages(html, 'https://ai4.io/').map((p) => p.kind), ['sponsor', 'hotel', 'venue'])
 })

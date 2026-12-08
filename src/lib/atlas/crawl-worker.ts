@@ -51,7 +51,7 @@ async function recordSource(db: SupabaseClient, url: string, text: string) {
 }
 
 async function currentState(db: SupabaseClient, editionId: string): Promise<CurrentState> {
-    const [edition, audience, logistics, packages, deadlines, tickets, contacts, changes] = await Promise.all([
+    const [edition, audience, logistics, packages, deadlines, tickets, contacts, changes, hotels] = await Promise.all([
         db.from('event_editions').select('start_date,end_date,date_precision,status,city,country,venue,venue_address,expo_hours,series_id').eq('id', editionId).single(),
         db.from('edition_audience').select('*').eq('edition_id', editionId).maybeSingle(),
         db.from('edition_logistics').select('*').eq('edition_id', editionId).maybeSingle(),
@@ -60,6 +60,7 @@ async function currentState(db: SupabaseClient, editionId: string): Promise<Curr
         db.from('ticket_types').select('name').eq('edition_id', editionId),
         db.from('organizer_contacts').select('name,email').eq('edition_id', editionId),
         db.from('edition_changes').select('field_key,new_value').eq('edition_id', editionId).in('status', ['pending', 'dismissed']),
+        db.from('edition_hotels').select('name').eq('edition_id', editionId),
     ])
     if (edition.error || !edition.data) throw new Error('Edition not found')
     const seriesContacts = await db.from('organizer_contacts').select('name,email').eq('series_id', edition.data.series_id)
@@ -69,13 +70,11 @@ async function currentState(db: SupabaseClient, editionId: string): Promise<Curr
         packages: packages.data ?? [], deadlines: deadlines.data ?? [], tickets: tickets.data ?? [],
         contacts: [...(contacts.data ?? []), ...(seriesContacts.data ?? [])],
         knownChanges: changes.data ?? [],
+        hotels: hotels.data ?? [],
     }
 }
 
-/**
- * `usageUserId`: the member who asked for this read; the AI cost is recorded against them.
- * Scheduled crawls have no member, and ai_usage requires one, so they are not recorded yet.
- */
+/** `usageUserId`: the member who asked for this read; the AI cost is recorded against them. */
 export async function crawlEdition(db: SupabaseClient, e: Claimed, usageUserId?: string): Promise<CrawlOutcome> {
     const outcome: CrawlOutcome = { edition: e.edition_name, pages: 0, changedPages: 0, filled: 0, changes: 0, added: 0 }
     const home = await fetchPage(e.url)
@@ -105,9 +104,10 @@ export async function crawlEdition(db: SupabaseClient, e: Claimed, usageUserId?:
         response_format: { type: 'json_schema', json_schema: { name: 'event_site_facts', strict: true, schema: EXTRACTION_JSON_SCHEMA } },
         messages: buildExtractionPrompt({ editionName: e.edition_name, year: e.year, startDate: e.start_date, docType: 'official website', text, source: 'website' }),
     })
-    if (usageUserId && response.usage) {
+    if (response.usage) {
+        // Scheduled crawls have no member: their usage is recorded without one.
         const { error } = await db.from('ai_usage').insert({
-            user_id: usageUserId, feature: 'event_site_refresh', model: 'gpt-4o-mini',
+            user_id: usageUserId ?? null, feature: usageUserId ? 'event_site_refresh' : 'event_site_crawl', model: 'gpt-4o-mini',
             prompt_tokens: response.usage.prompt_tokens, completion_tokens: response.usage.completion_tokens, total_tokens: response.usage.total_tokens,
             estimated_cost: calculateCost('gpt-4o-mini', response.usage.prompt_tokens, response.usage.completion_tokens),
             request_data: { edition_id: e.edition_id }, status: 'success',
@@ -150,6 +150,7 @@ export async function crawlEdition(db: SupabaseClient, e: Claimed, usageUserId?:
         ['edition_deadlines', plan.deadlines.map((d) => ({ ...strip(d), edition_id: e.edition_id }))],
         ['ticket_types', plan.tickets.map((t) => ({ ...strip(t), edition_id: e.edition_id }))],
         ['organizer_contacts', plan.contacts.map((c) => ({ ...strip(c), edition_id: e.edition_id }))],
+        ['edition_hotels', plan.hotels.map((h) => ({ ...strip(h), edition_id: e.edition_id, created_by: null }))],
     ] as const
     for (const [table, rows] of inserts) {
         if (!rows.length) continue

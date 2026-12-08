@@ -83,6 +83,7 @@ export interface AtlasDetail {
     news: any[]
     facts: any[]
     changes: any[]
+    hotels: { name: string }[]
 }
 
 export async function fetchAtlasEdition(id: string): Promise<AtlasDetail | null> {
@@ -110,11 +111,12 @@ export async function fetchAtlasEdition(id: string): Promise<AtlasDetail | null>
         byEdition('edition_news').order('published_at', { ascending: false, nullsFirst: false }),
         byEdition('edition_facts', '*,source:sources(id,title,url,source_type,visibility)').order('extracted_at', { ascending: false }),
         byEdition('edition_changes').eq('status', 'pending').order('detected_at', { ascending: false }),
+        byEdition('edition_hotels', 'id,name').order('sort_order'),
     ])
     const failed = results.find((r) => r.error)
     if (failed) throw new Error('Part of this event could not be loaded. Refresh to try again.')
     const withSource = (rows: any[] | null) => (rows ?? []).map((r) => ({ ...r, source: one(r.source) }))
-    const [series, siblings, participation, missing, audience, logistics, packages, deadlines, tickets, exhibitors, speakers, sessions, contacts, documents, news, facts, changes] = results.map((r) => r.data as any)
+    const [series, siblings, participation, missing, audience, logistics, packages, deadlines, tickets, exhibitors, speakers, sessions, contacts, documents, news, facts, changes, hotels] = results.map((r) => r.data as any)
     return {
         edition: edition as AtlasEdition,
         series,
@@ -127,6 +129,7 @@ export async function fetchAtlasEdition(id: string): Promise<AtlasDetail | null>
         contacts: withSource(contacts), documents: documents ?? [], news: news ?? [],
         facts: (facts ?? []).map((f: any) => ({ ...f, source: one(f.source) })),
         changes: changes ?? [],
+        hotels: hotels ?? [],
     }
 }
 

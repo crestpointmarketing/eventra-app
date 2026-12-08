@@ -328,7 +328,12 @@ test('accepting a parsed document writes everything once, with evidence, or noth
             deadlines: [{ deadline_type: 'move_in', label: 'Set-up', due_date: '2027-10-26' }],
             tickets: [{ name: 'Full pass', price: 3000, currency: 'USD' }],
             contacts: [{ name: 'Amy Butler', role: 'exhibits', email: 'amy@example.test' }],
+            hotels: [
+                { name: 'Boston Marriott Copley Place', nightly_rate: 289, currency: 'USD', booking_deadline: '2027-09-25', booking_url: 'javascript:alert(1)', quote: 'Boston Marriott Copley Place: $289 per night until September 25', page: 4 },
+                { name: 'Already Listed Inn', quote: 'Already Listed Inn', page: 4 },
+            ],
         }
+        await db.query("INSERT INTO public.edition_hotels(edition_id,name,nightly_rate,currency) VALUES($1,'already listed inn',199,'USD')", [edition])
         await asUser(db, outsider)
         await assert.rejects(db.query('SELECT public.apply_atlas_document($1,$2)', [doc, payload]), /Membership required/)
         await asUser(db, owner)
@@ -344,6 +349,12 @@ test('accepting a parsed document writes everything once, with evidence, or noth
         const fact = (await db.query<any>('SELECT source_id, page, verified_by FROM public.edition_facts')).rows[0]
         assert.deepEqual(fact, { source_id: source, page: 2, verified_by: owner })
         assert.equal((await db.query<any>('SELECT parse_status FROM public.edition_documents WHERE id=$1', [doc])).rows[0].parse_status, 'done')
+        // Hotels: new ones are added with their evidence, an unsafe link is dropped, a listed one is left as it was.
+        const hotels = (await db.query<any>('SELECT name, nightly_rate::text, booking_url, booking_deadline::text, source_id, page FROM public.edition_hotels ORDER BY lower(name)')).rows
+        assert.deepEqual(hotels, [
+            { name: 'already listed inn', nightly_rate: '199.00', booking_url: null, booking_deadline: null, source_id: null, page: null },
+            { name: 'Boston Marriott Copley Place', nightly_rate: '289.00', booking_url: null, booking_deadline: '2027-09-25', source_id: source, page: 4 },
+        ])
         // Applying twice is refused.
         await assert.rejects(db.query('SELECT public.apply_atlas_document($1,$2)', [doc, payload]), /not waiting for review/)
         assert.equal((await db.query('SELECT * FROM public.edition_deadlines')).rows.length, 1)
