@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costTotals, daysUntil, editionDateLabel, editionLocationLabel, editionTiming, formatMoney, safeHttpUrl } from '../src/lib/atlas/types'
-import { EXTRACTION_JSON_SCHEMA, dateInQuote, deadlineFitsEdition, mentionsOtherEdition, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
+import { EXTRACTION_JSON_SCHEMA, checkDocumentEvent, eventNameVariants, dateInQuote, deadlineFitsEdition, mentionsOtherEdition, extractionIsEmpty, isAttendeePass, locateQuote, numberInQuote, parseRawExtraction, verifyExtraction } from '../src/lib/atlas/extraction'
 import { nextCrawlAt, planMerge, samePlace } from '../src/lib/atlas/merge'
 import { pickSitePages } from '../src/lib/atlas/site-pages'
 import { DEFAULT_FILTERS, filterAtlas, filtersFromParams, filtersToParams, participationBucket } from '../src/lib/atlas/filter'
@@ -359,4 +359,25 @@ test('nothing is taken from a quote about another year of the same event', () =>
     assert.equal(mentionsOtherEdition('NeurIPS 2027 will be announced soon', { year: 2027, name: 'NeurIPS 2027' }), false)
     assert.equal(mentionsOtherEdition('Ai4 2026 recap', { year: 2027, name: 'Ai4 2027' }), true)
     assert.equal(mentionsOtherEdition('Las Vegas 2026', { year: 2027, name: 'Ai4 2027' }), false)
+})
+
+test('event name variants: full name, bracketed acronym, leading brand token', () => {
+    assert.deepEqual(eventNameVariants('HIMSS Global Health Conference & Exhibition 2027').sort(), ['himss', 'himss global health conference & exhibition'])
+    assert.deepEqual(eventNameVariants('Digital Infrastructure World (DIW) 2027').sort(), ['digital infrastructure world', 'diw'])
+    assert.deepEqual(eventNameVariants('Ai4 2027'), ['ai4'])
+    // A bracketed city is not a name; "The AI Summit" alone is too generic.
+    assert.deepEqual(eventNameVariants('Gartner IT Symposium/Xpo (Orlando)'), ['gartner it symposium/xpo'])
+    assert.deepEqual(eventNameVariants('The AI Summit New York'), ['ai summit new york'])
+})
+
+test('a file uploaded to the wrong event is caught and the right one suggested', () => {
+    const others = [{ name: 'Ai4' }, { name: 'AMIA Annual Symposium' }, { name: 'The AI Summit New York' }]
+    const deck = '[[page 1]]Ai4 2027 Sponsorship Opportunities. Las Vegas, The Venetian.[[page 2]]Why sponsor Ai4? Join the AI summit of the year.'
+    assert.deepEqual(checkDocumentEvent(deck, { names: ['HIMSS Global Health Conference & Exhibition 2027', 'HIMSS Global Health Conference & Exhibition'] }, others),
+        { mentioned: false, looks_like: 'Ai4' })
+    assert.deepEqual(checkDocumentEvent(deck, { names: ['Ai4 2027', 'Ai4'] }, others), { mentioned: true, looks_like: null })
+    // Whole words only: "ai4" inside another token does not count, and one passing mention is not enough to suggest.
+    assert.deepEqual(checkDocumentEvent('Exhibitor kit for xai4b partners. Ai4 is also nice.', { names: ['HIMSS 2027'] }, others), { mentioned: false, looks_like: null })
+    // The edition's own acronym counts as naming it.
+    assert.equal(checkDocumentEvent('See you at HIMSS27? No: at HIMSS in Chicago.', { names: ['HIMSS Global Health Conference & Exhibition 2027'] }, others).mentioned, true)
 })

@@ -338,6 +338,66 @@ export function verifyExtraction(raw: RawExtraction, documentText: string, trunc
     }
 }
 
+// ------------------------------------------------- which event a file is about --
+
+/** Words that name a kind of event rather than a particular one. */
+const GENERIC_NAMES = new Set(['ai', 'summit', 'conference', 'expo', 'the ai summit', 'ai summit', 'ai conference', 'world', 'forum', 'symposium', 'annual meeting'])
+
+/**
+ * The ways a document is likely to name an event: its full name without the year, an
+ * acronym in brackets ("Digital Infrastructure World (DIW)") and a leading brand token
+ * ("HIMSS ...", "Ai4"). Bracketed words that are not acronyms, such as a city, are skipped.
+ */
+export function eventNameVariants(name: string, aliases: string[] = []): string[] {
+    const out = new Set<string>()
+    const add = (s: string) => {
+        const n = normalizeForMatch(s).replace(/^the /, '')
+        if (n.length >= 3 && !GENERIC_NAMES.has(n)) out.add(n)
+    }
+    const acronym = (s: string) => !/\s/.test(s) && (/[A-Z].*[A-Z]/.test(s) || (/\d/.test(s) && /[A-Za-z]/.test(s)))
+    for (const raw of [name, ...aliases]) {
+        const base = raw.replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim()
+        add(base.replace(/\s*\([^)]*\)/g, ' '))
+        for (const m of base.matchAll(/\(([^)]+)\)/g)) if (acronym(m[1].trim())) add(m[1].trim())
+        const first = base.replace(/^the\s+/i, '').split(/\s+/)[0] ?? ''
+        if (acronym(first)) add(first)
+    }
+    return [...out]
+}
+
+function countMentions(normalizedText: string, variants: string[]) {
+    let n = 0
+    for (const v of variants) {
+        const escaped = v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        n += normalizedText.match(new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'g'))?.length ?? 0
+    }
+    return n
+}
+
+export interface EventCheck { mentioned: boolean; looks_like: string | null }
+
+/**
+ * Whether a document names the event it was uploaded to. When it does not, the event it
+ * names most often (at least twice) is suggested, so a file uploaded to the wrong page is
+ * caught before its values are added there.
+ */
+export function checkDocumentEvent(
+    documentText: string,
+    target: { names: string[]; aliases?: string[] },
+    others: { name: string; aliases?: string[] }[],
+): EventCheck {
+    const text = normalizeForMatch(documentText.replace(PAGE_MARKER, ' '))
+    const own = new Set(target.names.flatMap((n) => eventNameVariants(n, target.aliases)))
+    if (countMentions(text, [...own]) > 0) return { mentioned: true, looks_like: null }
+    let best: { name: string; count: number } | null = null
+    for (const o of others) {
+        const variants = eventNameVariants(o.name, o.aliases).filter((v) => !own.has(v))
+        const count = countMentions(text, variants)
+        if (count >= 2 && (!best || count > best.count)) best = { name: o.name, count }
+    }
+    return { mentioned: false, looks_like: best?.name ?? null }
+}
+
 export function extractionIsEmpty(e: Extraction) {
     return !Object.keys(e.edition).length && !Object.keys(e.audience).length && !Object.keys(e.logistics).length
         && !e.packages.length && !e.deadlines.length && !e.tickets.length && !e.contacts.length

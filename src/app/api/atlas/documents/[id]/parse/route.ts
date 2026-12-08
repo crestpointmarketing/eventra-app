@@ -4,7 +4,7 @@ import { guardAI } from '@/lib/api/guard'
 import { createClient } from '@/lib/supabase/server'
 import { trackedChatCompletion } from '@/lib/ai/openai-service'
 import { documentText, UnreadableDocumentError } from '@/lib/atlas/document-text'
-import { EXTRACTION_JSON_SCHEMA, buildExtractionPrompt, extractionIsEmpty, parseRawExtraction, verifyExtraction } from '@/lib/atlas/extraction'
+import { EXTRACTION_JSON_SCHEMA, buildExtractionPrompt, checkDocumentEvent, extractionIsEmpty, parseRawExtraction, verifyExtraction } from '@/lib/atlas/extraction'
 
 export const maxDuration = 120
 
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         .update({ parse_status: 'parsing', parse_error: null })
         .eq('id', id)
         .or(`parse_status.in.(pending,failed,review),and(parse_status.eq.parsing,updated_at.lt."${staleBefore}")`)
-        .select('id,doc_type,mime_type,title,edition:event_editions(name,year,start_date),source:sources(storage_path,title)')
+        .select('id,doc_type,mime_type,title,edition:event_editions(name,year,start_date,series:event_series(id,name,aliases)),source:sources(storage_path,title)')
         .maybeSingle()
     if (claimError) return NextResponse.json({ error: 'The document could not be opened.' }, { status: 500 })
     if (!claimed) {
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const one = <T,>(v: T | T[] | null) => (Array.isArray(v) ? v[0] ?? null : v)
-    const edition = one(claimed.edition as any) as { name: string; year: number; start_date: string | null } | null
+    const edition = one(claimed.edition as any) as { name: string; year: number; start_date: string | null; series: unknown } | null
     const source = one(claimed.source as any) as { storage_path: string | null; title: string | null } | null
     if (!edition || !source?.storage_path) return fail('The uploaded file is missing. Upload it again.')
 
@@ -77,10 +77,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     const { raw: proposals, invalid } = parseRawExtraction(raw)
     const extraction = verifyExtraction(proposals, text.text, text.truncated, invalid, edition.year, { start: edition.start_date, name: edition.name })
+
+    // A file uploaded to the wrong event's page reads fine and verifies against its own
+    // text, so check that it names this event; the review dialog warns when it does not.
+    const series = one(edition.series as any) as { id: string; name: string; aliases: string[] | null } | null
+    const { data: allSeries } = await db.from('event_series').select('id,name,aliases')
+    const event_check = checkDocumentEvent(
+        text.text,
+        { names: [edition.name, series?.name ?? ''].filter(Boolean), aliases: series?.aliases ?? [] },
+        (allSeries ?? []).filter((s) => s.id !== series?.id).map((s) => ({ name: s.name, aliases: s.aliases ?? [] })),
+    )
     const { error: saveError } = await db.from('edition_documents').update({
         parse_status: extractionIsEmpty(extraction) ? 'done' : 'review',
         parse_error: extractionIsEmpty(extraction) ? 'Nothing new could be confirmed from this document.' : null,
-        extraction: { ...extraction, pages: text.pages },
+        extraction: { ...extraction, pages: text.pages, event_check },
         extracted_at: new Date().toISOString(),
     }).eq('id', id)
     if (saveError) return fail('The results could not be saved. Try again.', 500)

@@ -114,7 +114,12 @@ function ReviewDialog({ doc, detail, onClose }: { doc: any; detail: AtlasDetail;
     const queryClient = useQueryClient()
     const extraction = doc.extraction as StoredExtraction
     const rows = useMemo(() => buildRows(extraction, detail), [extraction, detail])
-    const [selected, setSelected] = useState(() => new Set(rows.filter((r) => r.status === 'new').map((r) => r.key)))
+    // A file that never names this event was probably uploaded to the wrong page: nothing
+    // is pre-ticked and adding needs an explicit confirmation.
+    const wrongEvent = extraction.event_check?.mentioned === false
+    const lookalike = extraction.event_check?.looks_like ?? null
+    const [confirmedEvent, setConfirmedEvent] = useState(false)
+    const [selected, setSelected] = useState(() => new Set(wrongEvent ? [] : rows.filter((r) => r.status === 'new').map((r) => r.key)))
     const toggle = (key: string) => setSelected((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n })
     const done = () => { queryClient.invalidateQueries({ queryKey: ['atlas'] }); onClose() }
     const accept = useMutation({
@@ -138,6 +143,22 @@ function ReviewDialog({ doc, detail, onClose }: { doc: any; detail: AtlasDetail;
                         {doc.title}. Each value below was found word for word in the document; tick what should go into the atlas.
                     </DialogDescription>
                 </DialogHeader>
+                {wrongEvent && (
+                    <div role="alert" className="space-y-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200">
+                        <p className="flex gap-2 font-medium">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                            <span>
+                                This file never mentions {detail.edition.name}
+                                {lookalike ? <>. It looks like it is about <strong>{lookalike}</strong>.</> : '.'}
+                            </span>
+                        </p>
+                        <p>If it was uploaded to the wrong event, choose Discard all and upload it on the right event&apos;s page. Nothing has been ticked for you.</p>
+                        <label className="flex cursor-pointer items-center gap-2">
+                            <input type="checkbox" className="size-4 accent-red-600" checked={confirmedEvent} onChange={(e) => setConfirmedEvent(e.target.checked)} />
+                            This file is about {detail.edition.name}
+                        </label>
+                    </div>
+                )}
                 {extraction.summary && <p className="rounded-lg bg-muted/50 p-3 text-sm">{extraction.summary}</p>}
                 {(extraction.dropped > 0 || extraction.truncated) && (
                     <p className="flex gap-2 text-xs text-muted-foreground">
@@ -156,7 +177,7 @@ function ReviewDialog({ doc, detail, onClose }: { doc: any; detail: AtlasDetail;
                                     <span className="min-w-0 flex-1 space-y-1">
                                         <span className="flex flex-wrap items-baseline justify-between gap-2">
                                             <span className="text-sm font-medium">{r.title}</span>
-                                            {r.status === 'change' && <span className="text-xs text-amber-700 dark:text-amber-300">Replaces: {r.current}</span>}
+                                            {r.status === 'change' && <span className="text-xs font-medium text-amber-700 dark:text-amber-300">Replaces current value: {r.current}</span>}
                                             {r.status === 'same' && <span className="text-xs text-muted-foreground">Already in the atlas</span>}
                                             {r.status === 'duplicate' && <span className="text-xs text-amber-700 dark:text-amber-300">Possibly already listed</span>}
                                         </span>
@@ -172,7 +193,7 @@ function ReviewDialog({ doc, detail, onClose }: { doc: any; detail: AtlasDetail;
                     <Button type="button" variant="ghost" onClick={() => discard.mutate()} disabled={discard.isPending || accept.isPending}>Discard all</Button>
                     <div className="flex gap-2">
                         <Button type="button" variant="outline" onClick={onClose}>Later</Button>
-                        <Button type="button" onClick={() => accept.mutate()} disabled={!selected.size || accept.isPending || discard.isPending}>
+                        <Button type="button" onClick={() => accept.mutate()} disabled={!selected.size || (wrongEvent && !confirmedEvent) || accept.isPending || discard.isPending}>
                             {accept.isPending ? 'Saving…' : `Add ${selected.size} to atlas`}
                         </Button>
                     </div>

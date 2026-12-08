@@ -1,5 +1,5 @@
 import { createClient } from '@/lib/supabase/client'
-import type { Extraction } from '@/lib/atlas/extraction'
+import type { EventCheck, Extraction } from '@/lib/atlas/extraction'
 
 export const DOCUMENT_TYPES = {
     prospectus: 'Sponsorship prospectus',
@@ -147,4 +147,5 @@ export async function discardExtraction(documentId: string) {
     if (error || !data?.length) throw new Error('This document was already reviewed. Reload to see the latest data.')
 }
 
-export type StoredExtraction = Extraction & { pages: number | null }
+/** event_check is absent on documents read before the check existed. */
+export type StoredExtraction = Extraction & { pages: number | null; event_check?: EventCheck }
