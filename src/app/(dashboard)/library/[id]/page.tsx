@@ -133,7 +133,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
         return (
             <div className="mx-auto max-w-6xl space-y-4 px-4 py-6 sm:px-8">
                 <p className="text-sm">This event is not in the atlas. It may have been removed, or the link is wrong.</p>
-                <Link href="/atlas" className="text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">Back to the Event Atlas</Link>
+                <Link href="/library" className="text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">Back to the Eventra Library</Link>
             </div>
         )
     }
@@ -265,7 +265,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
 
     return (
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-8">
-            <Link href="/atlas" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Event Atlas</Link>
+            <Link href="/library" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Eventra Library</Link>
 
             <header className="space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -301,7 +301,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                     {data.siblings.map((s) => {
                         const current = s.id === edition.id
                         return (
-                            <Link key={s.id} href={`/atlas/${s.id}`} aria-current={current ? 'page' : undefined}
+                            <Link key={s.id} href={`/library/${s.id}`} aria-current={current ? 'page' : undefined}
                                 className={`min-w-[150px] shrink-0 space-y-1 rounded-xl border p-3 text-sm transition-colors ${current ? 'border-indigo-500 ring-1 ring-indigo-500' : 'border-border hover:bg-muted/40'}`}>
                                 <p className="font-semibold">{s.year}{s.city ? ` · ${s.city}` : ''}</p>
                                 <p className="text-xs text-muted-foreground">{editionDateLabel(s)}</p>
