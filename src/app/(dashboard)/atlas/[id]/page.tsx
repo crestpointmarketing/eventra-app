@@ -35,7 +35,11 @@ const SOURCE_TYPES: Record<string, string> = {
     official_site: 'Official website', prospectus: 'Prospectus', exhibitor_manual: 'Exhibitor manual', organizer_email: 'Organizer email',
     listing_site: 'Listing site', manual: 'Manual entry', upload_other: 'Uploaded file',
 }
-const FIELD_LABELS: Record<string, string> = { ...REQUIRED_FIELD_LABELS, dates: 'Dates', date_precision: 'Date precision', city: 'City', country: 'Country', venue_address: 'Venue address', edition_url: 'Edition page', expo_hours: 'Expo hours', timezone: 'Time zone' }
+const FIELD_LABELS: Record<string, string> = { ...REQUIRED_FIELD_LABELS, dates: 'Dates', date_precision: 'Date precision', city: 'City', country: 'Country', venue_address: 'Venue address', edition_url: 'Edition page', expo_hours: 'Expo hours', timezone: 'Time zone',
+    expected_attendees: 'Expected attendees', actual_attendees: 'Actual attendees', exhibitor_count: 'Exhibitors', speaker_count: 'Speakers', track_count: 'Tracks',
+    job_levels: 'Job levels', industries: 'Industries', company_sizes: 'Company sizes', regions: 'Regions',
+    service_contractors: 'Service contractors', shipping_notes: 'Shipping', warehouse_address: 'Advance warehouse', venue_shipping_address: 'Direct-to-venue address',
+    booth_inclusions: 'Booth includes', lead_capture_method: 'Lead capture', hotel_notes: 'Hotel', travel_notes: 'Travel', venue_rules: 'Venue rules' }
 
 function Section({ id, title, count, children, action }: { id: string; title: string; count?: number; children: React.ReactNode; action?: React.ReactNode }) {
     return (
@@ -82,11 +86,21 @@ function displayValue(value: unknown): string {
         const v = value as { start?: string; end?: string }
         return [v.start, v.end].filter(Boolean).join(' to ')
     }
-    return JSON.stringify(value)
+    if (typeof value === 'number') return value.toLocaleString('en-US')
+    if (Array.isArray(value)) return value.map(String).join(', ')
+    // Audience shares: largest first, as percentages.
+    if (typeof value === 'object' && value) {
+        return Object.entries(value as Record<string, unknown>)
+            .sort(([, a], [, b]) => (typeof b === 'number' ? b : 0) - (typeof a === 'number' ? a : 0))
+            .map(([k, v]) => `${k}: ${typeof v === 'number' ? `${v}%` : String(v)}`).join(' · ')
+    }
+    return String(value)
 }
 function breakdown(value: unknown) {
     if (!value || typeof value !== 'object') return []
-    return Object.entries(value as Record<string, unknown>).map(([k, v]) => `${k}: ${typeof v === 'number' ? `${v}%` : String(v)}`)
+    return Object.entries(value as Record<string, unknown>)
+        .sort(([, a], [, b]) => (typeof b === 'number' ? b : 0) - (typeof a === 'number' ? a : 0))
+        .map(([k, v]) => `${k}: ${typeof v === 'number' ? `${v}%` : String(v)}`)
 }
 
 export default function AtlasEditionPage({ params }: { params: Promise<{ id: string }> }) {
