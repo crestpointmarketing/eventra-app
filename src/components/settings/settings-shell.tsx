@@ -11,6 +11,7 @@ export function SettingsShell({ title, description, children }: { title: string;
         <nav aria-label="Personal settings" className="flex flex-wrap gap-2">
             {[
                 ['/settings/account', 'Account'],
+                ['/settings/travel', 'Travel'],
                 ['/settings/notifications', 'Notifications'],
                 ['/settings/security', 'Security & access'],
             ].map(([href, label]) => <Link key={href} aria-current={pathname === href ? 'page' : undefined} className={pathname === href ? 'workspace-action' : 'workspace-secondary'} href={href}>{label}</Link>)}

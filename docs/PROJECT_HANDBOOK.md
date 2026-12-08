@@ -51,6 +51,7 @@ Discover（AI 搜索 + 官网证据核验）
 | Discover | `/discover?view=discover` | `components/events/find-events-view.tsx` | AI 活动搜索；两种模式：Discover events / Find a specific event |
 | My Events | `/discover?view=portfolio`（默认） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
 | Eventra Library | `/library`、`/library/[id]`（旧地址 `/atlas` 永久跳转） | `app/(dashboard)/library/*`、`components/atlas/*` | 展会库：每届展会的全部信息、上传资料解析、官网抓取、公司参与与费用（见 8.4） |
+| Trips | `/trips`、`/trips/new`、`/trips/[id]`、`/settings/travel` | `app/(dashboard)/trips/*`、`components/trips/*` | 出差申请：员工规划门票/机票/酒店/其他费用 → 主管审批 → 付款负责人办理（见 8.5） |
 | Review | `/discover?view=review` | `components/events/review-queue-view.tsx` | 搜索结果审核队列（批准/拒绝） |
 | Overview | `/dashboard` | `app/(dashboard)/dashboard/page.tsx` | 周/月/年日历（.ics 导出）、统计卡 |
 | Leads | `/leads`、`/leads/[id]` | `app/(dashboard)/leads/...` | 线索列表、详情、AI、邮件 |
@@ -411,6 +412,25 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 - 加一个展会字段：迁移加列 → `types.ts` / `api/atlas.ts` 读取 → 详情页显示 → 若要抽取，在 `extraction.ts` 的 `FACT_VALUES` 与 `EXTRACTION_JSON_SCHEMA` 同时加，并决定是否进 `merge.ts` 的 `REVIEWED`；`apply_atlas_document` 与 `review_atlas_change` 的字段白名单也要加。
 - 新的文档类型：`atlas-documents.ts` 的 `DOCUMENT_TYPES`（和数据库 `edition_documents.doc_type` 的 CHECK）。
 
+### 8.5 出差申请 Trips（`/trips`、`/trips/new`、`/trips/[id]`、`/settings/travel`）
+
+迁移 `20261208010000_trip_requests.sql`（已应用到生产库），设计见设计文档「出差申请与参会准备（R1）」。
+
+**流程**：员工从展会库某一届点「Plan a trip」或 Trips → New trip → 选目的和日期 → 门票 / 机票 / 酒店 / 交通、餐费、其他 → 提交给直属主管（`submit_trip_request`）→ 主管批准 / 退回 / 驳回（`decide_trip_request`，必须带当时看到的 `version`）→ 付款负责人逐项记录已订 / 已付和实际金额（`record_trip_booking`）。员工可撤回（`withdraw_trip_request`，已开始办理就不行）或取消（`cancel_trip_request`，已订的项保留给付款人处理）。
+
+**多公司**：这是第一个按公司隔离的模块。`organizations`（OneSource 是第一家，`eventra_members.organization_id` 全部指向它）、`current_org_id()`、`is_org_admin()`、`is_org_payer()`。新增的公司数据表都带 `organization_id`；展会库的表（含新的 `edition_hotels` 官方酒店）所有公司共用。
+
+**规则（数据库强制，`tests/database.test.ts` 覆盖）**
+- 工作流字段（状态、版本、审批人、总额、超标）和办理字段（订票状态、实际金额、确认号）只能通过上面 5 个函数改；触发器 `guard_trip_request` / `guard_trip_item` 拦截直接更新（函数内用 `set_config('eventra.trip_workflow','on',true)` 放行）。
+- 提交时在数据库里从已存的费用项重算总额和超标：酒店房价 ≤ 额度 × 同住人数；餐费合计 ≤ 每日标准 × 天数。超标必须写理由；出行日期超出展会前后 `flexible_days` 天必须写理由。没填金额的项（NULL）不能提交——未知永远不是 0。
+- 金额一律按「分」存 `bigint` + 币种。日期是日历日期，晚数和天数按日期差算（`lib/trips/plan.ts`，不经过毫秒）。
+- 可见范围：本人、提交给的主管、本公司管理员、批准后的付款负责人。别的公司什么都看不到。每人每届只能有一份进行中的申请。
+- 主管只能由管理员设置；付款负责人必须是本公司成员；不能审批自己的申请。
+
+**推荐逻辑**（`lib/trips/plan.ts`，`tests/trips.test.ts` 覆盖）：日期 = 开幕前一天到闭幕后一天（展台人员从搭展日）；门票按目的推荐，排除限定资格的票（学生、学术、初创、政府…）和已过期的早鸟价，展台人员优先用公司方案附带的参会证（从 `sponsor_packages.benefits` 解析数量）；最近机场是内置城市表；Google Flights 和 Booking.com 链接带好日期和每晚上限。这些只是建议，实时报价还没接。
+
+**常见改动**：改额度规则 → `submit_trip_request` 和 `policyIssues` 两处同步改；加费用类型 → 迁移里 `kind` 的 CHECK + `plan.ts` 的 `TripItemKind` / `KIND_LABELS`。
+
 ---
 
 ## 9. 活动搜索流水线（最复杂的部分）
@@ -514,14 +534,15 @@ export async function POST(request: NextRequest) {
 | 文件 | 覆盖 |
 |---|---|
 | `tests/atlas.test.ts` | 展会库：日期/地点显示、筛选与 URL、引用/数字/日期核对、逐项校验、严格 schema、合并规则、抓取频率、子页挑选 |
-| `tests/database.test.ts` | PGlite 加载基线和全部迁移：遗留表锁定、活动所有权与删除、搜索任务隔离/租约/取消/事务导入、成员 RLS 与原子删除、AI 配额并发、模板回滚与软删除、收藏隐私、管理员角色；展会库权限与历史保护、资料写入原子性、抓取租约、变更审核 |
+| `tests/trips.test.ts` | 出差申请：晚数/天数（跨月、跨年、夏令时）、建议日期、日期窗口、金额输入、合住分摊与额度、门票推荐、附带参会证解析、机场与搜索链接 |
+| `tests/database.test.ts` | PGlite 加载基线和全部迁移：遗留表锁定、活动所有权与删除、搜索任务隔离/租约/取消/事务导入、成员 RLS 与原子删除、AI 配额并发、模板回滚与软删除、收藏隐私、管理员角色；展会库权限与历史保护、资料写入原子性、抓取租约、变更审核；出差申请全流程（字段保护、主管、超标与日期理由、按版本审批、付款人可见范围、办理、撤回/取消、跨公司隔离） |
 | `tests/search-evaluation.test.ts` | 搜索评估全部规则（17 项）|
 | `tests/domain.test.ts` | SSRF、线索映射、转化计数、>1000 行分页、Dashboard 筛选、安全跳转、CSV 注入、分析分组 |
 | `tests/event-write.test.ts` | 活动写入白名单、过期会话、删除错误映射 |
 | `tests/ics.test.ts` | 日历导出格式 |
 | `tests/remediation.test.ts` | 数据库隔离、模板预览转义 |
 
-共 62 项（2026-12-07），`npm test` 约 10–15 秒。`tests/*.mjs` 是针对**线上**的手动脚本（`production-smoke`、`search-smoke`、`crud-system-smoke`、`event-crud-smoke` 建临时记录并清理；`ui-fixture` 创建/删除临时成员账号），不进 CI，运行前须征得用户同意。没有 E2E 测试。
+共 79 项（2026-12-08），`npm test` 约 10–15 秒。`tests/*.mjs` 是针对**线上**的手动脚本（`production-smoke`、`search-smoke`、`crud-system-smoke`、`event-crud-smoke` 建临时记录并清理；`ui-fixture` 创建/删除临时成员账号），不进 CI，运行前须征得用户同意。没有 E2E 测试。
 
 ---
 
@@ -562,6 +583,9 @@ export async function POST(request: NextRequest) {
 
 | PR | 内容 |
 |---|---|
+| #41 | 出差申请：组织与差旅政策、官方酒店、申请 / 审批 / 办理流程与页面（迁移 20261208010000 已应用到生产库）|
+| #39 | 展会库改名 Eventra Library，页面地址 `/library`（`/atlas` 永久跳转）|
+| #36–#38、#40 | 上传资料与当前展会不符时警告；抓取不再重复提出已驳回的变更；R0 小修（管理员删文件、参展方预算分类、AI 估算标注）|
 | #35 | 展会库：数据表、页面、上传资料解析、官网定时抓取与变更审核、种子数据导入（迁移 20261207010000–050000 已应用到生产库） |
 | #31 | 锁定遗留表 `follow_up_records`（开启 RLS、收回公开权限）|
 | #30 | Discover 紧凑结果卡片、原地展开详情、站内活动详情页 |
