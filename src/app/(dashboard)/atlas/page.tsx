@@ -139,7 +139,7 @@ export default function AtlasPage() {
                 <div className="space-y-1">
                     <h1 className="flex items-center gap-2 text-2xl font-semibold"><Library className="h-6 w-6 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />Event Atlas</h1>
                     <p className="text-sm text-muted-foreground">
-                        Everything known about each event, kept separate from whether OneSource takes part.
+                        Everything known about each event, kept separate from whether your company takes part.
                         {data && <> {rows.length} editions of {summary.series} events · we took part in {summary.tookPart} · {summary.needsInfo} still missing required details.</>}
                     </p>
                 </div>

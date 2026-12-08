@@ -58,7 +58,7 @@ async function currentState(db: SupabaseClient, editionId: string): Promise<Curr
         db.from('edition_deadlines').select('deadline_type,due_date').eq('edition_id', editionId),
         db.from('ticket_types').select('name').eq('edition_id', editionId),
         db.from('organizer_contacts').select('name,email').eq('edition_id', editionId),
-        db.from('edition_changes').select('field_key,new_value').eq('edition_id', editionId).eq('status', 'pending'),
+        db.from('edition_changes').select('field_key,new_value').eq('edition_id', editionId).in('status', ['pending', 'dismissed']),
     ])
     if (edition.error || !edition.data) throw new Error('Edition not found')
     const seriesContacts = await db.from('organizer_contacts').select('name,email').eq('series_id', edition.data.series_id)
@@ -67,7 +67,7 @@ async function currentState(db: SupabaseClient, editionId: string): Promise<Curr
         audience: audience.data, logistics: logistics.data,
         packages: packages.data ?? [], deadlines: deadlines.data ?? [], tickets: tickets.data ?? [],
         contacts: [...(contacts.data ?? []), ...(seriesContacts.data ?? [])],
-        pendingChanges: changes.data ?? [],
+        knownChanges: changes.data ?? [],
     }
 }
 

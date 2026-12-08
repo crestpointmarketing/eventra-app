@@ -176,7 +176,7 @@ const emptyExtraction = { summary: null, edition: {}, audience: {}, logistics: {
 const state = (over: Record<string, any> = {}) => ({
     edition: { start_date: null, end_date: null, date_precision: 'tba', status: 'tba', city: 'Boston', venue: null, ...over.edition },
     audience: null, logistics: null, packages: [{ name: 'Gold' }], deadlines: [{ deadline_type: 'cfp', due_date: '2027-03-01' }], tickets: [],
-    contacts: [{ name: 'Amy Butler', email: null }], pendingChanges: [] as { field_key: string; new_value: unknown }[],
+    contacts: [{ name: 'Amy Butler', email: null }], knownChanges: [] as { field_key: string; new_value: unknown }[],
     ...Object.fromEntries(Object.entries(over).filter(([k]) => k !== 'edition')),
 })
 
@@ -198,8 +198,8 @@ test('a crawl fills blanks, proposes changes for review and adds only new items'
     assert.equal(plan.facts.filter((f) => !f.current).length, 1)
 })
 
-test('a crawl never writes an end date before the start, and never repeats a pending change', () => {
-    const plan = planMerge(state({ edition: { start_date: '2027-11-06', end_date: null, date_precision: 'exact', status: 'announced', city: 'Boston' }, pendingChanges: [{ field_key: 'city', new_value: 'Cambridge' }] }), {
+test('a crawl never writes an end date before the start, and never repeats a pending or dismissed change', () => {
+    const plan = planMerge(state({ edition: { start_date: '2027-11-06', end_date: null, date_precision: 'exact', status: 'announced', city: 'Boston' }, knownChanges: [{ field_key: 'city', new_value: 'Cambridge' }] }), {
         ...emptyExtraction,
         edition: { end_date: located('2027-11-01'), city: located('Cambridge') },
     })

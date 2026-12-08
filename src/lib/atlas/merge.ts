@@ -9,7 +9,8 @@ export interface CurrentState {
     deadlines: { deadline_type: string; due_date: string }[]
     tickets: { name: string }[]
     contacts: { name: string; email: string | null }[]
-    pendingChanges: { field_key: string; new_value: unknown }[]
+    /** Changes still waiting for review or already dismissed: a crawl never proposes either again. */
+    knownChanges: { field_key: string; new_value: unknown }[]
 }
 
 export interface MergePlan {
@@ -53,7 +54,7 @@ const REVIEWED: Record<string, 'high' | 'medium' | 'low'> = {
 
 export function planMerge(current: CurrentState, x: Extraction): MergePlan {
     const plan: MergePlan = { editionPatch: {}, audiencePatch: {}, logisticsPatch: {}, facts: [], changes: [], packages: [], deadlines: [], tickets: [], contacts: [] }
-    const pending = new Set(current.pendingChanges.map((c) => `${c.field_key}=${norm(c.new_value)}`))
+    const pending = new Set(current.knownChanges.map((c) => `${c.field_key}=${norm(c.new_value)}`))
 
     const consider = (group: 'edition' | 'audience' | 'logistics', patch: Record<string, unknown>, now: Record<string, unknown> | null) => {
         for (const [field, f] of Object.entries(x[group])) {
