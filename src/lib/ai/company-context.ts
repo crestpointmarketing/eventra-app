@@ -10,7 +10,8 @@ export async function getCompanyContext(): Promise<CompanyContext> {
     const db = await createClient()
     const { data: { user } } = await db.auth.getUser()
     if (!user) throw new Error('Authentication required')
-    const { data, error } = await db.from('company_intelligence').select('*').eq('user_id', user.id).maybeSingle()
+    // One shared profile per company; row-level security returns the caller's company's.
+    const { data, error } = await db.from('company_intelligence').select('*').maybeSingle()
     if (error) throw new Error('Company intelligence could not be loaded')
     return data ? intelligenceToContext(data as CompanyIntelligence) : getDefaultContext()
 

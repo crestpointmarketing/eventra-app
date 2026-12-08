@@ -2,7 +2,7 @@ import { leadForAI } from '@/lib/leads/model'
 import { guardAI } from '@/lib/api/guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { assessLeadQualification } from '@/lib/ai/lead-qualification-service'
+import { MissingCompanyProfileError, assessLeadQualification } from '@/lib/ai/lead-qualification-service'
 
 export async function POST(request: NextRequest) {
     const denied = await guardAI(request)
@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
         })
 
     } catch (error) {
+        if (error instanceof MissingCompanyProfileError) return NextResponse.json({ error: error.message }, { status: 409 })
         console.error('Error in qualify-lead API:', error)
         return NextResponse.json(
             { error: 'Failed to qualify lead' },

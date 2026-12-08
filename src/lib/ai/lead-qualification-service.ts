@@ -27,6 +27,7 @@ export interface LeadQualification {
 }
 
 import type { Lead } from './types'
+import type { CompanyContext } from '@/types/company-intelligence'
 
 export interface CompanyProfile {
     name: string
@@ -54,8 +55,9 @@ export async function assessLeadQualification(
         // Get company intelligence context
         const companyContext = await getCompanyContext()
 
-        // Default company profile if not provided
-        const profile = companyProfile || getDefaultCompanyProfile()
+        // The company's own profile; never a stand-in, or every lead is judged against the wrong business.
+        const profile = companyProfile || profileFromContext(companyContext)
+        if (!profile) throw new MissingCompanyProfileError()
 
         const prompt = `Analyze this lead and assess their fit for our products/services:
 
@@ -71,8 +73,8 @@ Lead Information:
 Our Company Profile:
 - Products: ${profile.products.join(', ')}
 - Target Industries: ${profile.targetIndustries.join(', ')}
-- Ideal Customer: ${profile.idealCustomerProfile.companySizes.join(', ')} companies
-- Common Pain Points We Address: ${profile.idealCustomerProfile.commonPainPoints.join(', ')}
+- Ideal Customer: ${profile.idealCustomerProfile.companySizes.join(', ') || 'Not specified'} companies; roles ${profile.idealCustomerProfile.jobRoles.join(', ') || 'not specified'}
+- What sets us apart: ${profile.idealCustomerProfile.commonPainPoints.join(', ') || 'Not specified'}
 
 Provide a detailed qualification assessment with:
 1. Overall Fit Score (0-100)
@@ -150,6 +152,7 @@ Format as JSON:
             reasoning: analysis.reasoning || 'Requires further qualification'
         }
     } catch (error) {
+        if (error instanceof MissingCompanyProfileError) throw error
         console.error('Error assessing lead qualification:', error)
 
         throw new Error('AI analysis unavailable. Please try again later.')
@@ -190,8 +193,7 @@ export async function batchQualifyLeads(
 /**
  * Quick fit score calculation (lightweight, no AI)
  */
-export function calculateQuickFitScore(lead: Lead, companyProfile?: CompanyProfile): number {
-    const profile = companyProfile || getDefaultCompanyProfile()
+export function calculateQuickFitScore(lead: Lead, profile: CompanyProfile): number {
     let score = 50 // Base score
 
     // Industry match (+30 points)
@@ -231,40 +233,24 @@ export function calculateQuickFitScore(lead: Lead, companyProfile?: CompanyProfi
 // Helper Functions
 // ============================================================================
 
-function getDefaultCompanyProfile(): CompanyProfile {
+export class MissingCompanyProfileError extends Error {
+    constructor() {
+        super('Add what your company sells and who it sells to in Settings → Company Intelligence, then qualify leads.')
+    }
+}
+
+/** The qualification profile from the company's shared profile; null when it says nothing useful yet. */
+export function profileFromContext(context: CompanyContext): CompanyProfile | null {
+    const industries = [...new Set([...context.dna.industries, ...context.gtm.icp.industries])]
+    if (!context.dna.products.length && !industries.length && !context.dna.description) return null
     return {
-        name: 'Eventra',
-        products: [
-            'Event Management Platform',
-            'Lead Generation Tools',
-            'Marketing Automation',
-            'Analytics & Reporting'
-        ],
-        targetIndustries: [
-            'Technology',
-            'Professional Services',
-            'Marketing & Advertising',
-            'Education',
-            'Healthcare',
-            'Finance',
-            'Manufacturing'
-        ],
+        name: 'Our company',
+        products: context.dna.products.length ? context.dna.products : [context.dna.description ?? ''],
+        targetIndustries: industries,
         idealCustomerProfile: {
-            companySizes: ['1-50', '50-200', '200-1000', '1000+'],
-            jobRoles: [
-                'Event Manager',
-                'Marketing Director',
-                'Sales Director',
-                'VP Marketing',
-                'CMO'
-            ],
-            commonPainPoints: [
-                'Manual event planning processes',
-                'Inefficient lead tracking',
-                'Lack of marketing automation',
-                'Poor event ROI visibility',
-                'Fragmented event tools'
-            ]
-        }
+            companySizes: context.gtm.icp.companySizes,
+            jobRoles: context.gtm.icp.jobTitles,
+            commonPainPoints: context.gtm.differentiators,
+        },
     }
 }
