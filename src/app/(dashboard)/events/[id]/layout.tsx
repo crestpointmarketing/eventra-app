@@ -4,6 +4,7 @@ import { use, useState, useEffect } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useEvent } from '@/hooks/useEvent'
+import { LibraryLink } from '@/components/atlas/library-link'
 import { useEventTasks } from '@/hooks/useTasks'
 import { createClient } from '@/lib/supabase/client'
 import { Badge } from '@/components/ui/badge'
@@ -254,6 +255,7 @@ export default function EventLayout({
                                     <Share2 className="w-3 h-3" />
                                 </a>
                             )}
+                            <LibraryLink eventId={id} />
                         </div>
                     </div>
 
