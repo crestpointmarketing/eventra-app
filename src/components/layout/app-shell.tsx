@@ -13,6 +13,7 @@ import {
     HelpCircle,
     LayoutDashboard,
     Library,
+    Plane,
     ListChecks,
     LogOut,
     Mail,
@@ -27,6 +28,7 @@ import {
 import { createClient } from '@/lib/supabase/client'
 import { safeGetUser } from '@/lib/supabase/auth'
 import { useTasks } from '@/hooks/useTasks'
+import { useTripCounts } from '@/hooks/useTrips'
 import { localDateKey } from '@/lib/date-only'
 import { ThemeToggle } from '@/components/theme-toggle'
 import {
@@ -51,6 +53,7 @@ const MAIN_NAV: NavItem[] = [
     { label: 'Discover', href: '/discover?view=discover', icon: Search, match: ['/discover?view=discover'] },
     { label: 'My Events', href: '/discover?view=portfolio', icon: CalendarRange, match: ['/discover?view=portfolio', '/discover?view=insights', '/events'] },
     { label: 'Eventra Library', href: '/library', icon: Library, match: ['/library'] },
+    { label: 'Trips', href: '/trips', icon: Plane, match: ['/trips'] },
     { label: 'Review', href: '/discover?view=review', icon: ClipboardCheck, match: ['/discover?view=review'] },
     { label: 'Overview', href: '/dashboard', icon: LayoutDashboard, match: ['/dashboard'] },
     { label: 'Leads', href: '/leads', icon: Users, match: ['/leads'] },
@@ -71,6 +74,8 @@ const PAGE_TITLES: [string, string][] = [
     ['/events/new', 'Add event'],
     ['/events', 'Event'],
     ['/library', 'Eventra Library'],
+    ['/trips/new', 'New trip'],
+    ['/trips', 'Trips'],
     ['/dashboard', 'Overview'],
     ['/leads', 'Leads'],
     ['/tasks', 'Tasks'],
@@ -94,6 +99,8 @@ function matches({ pathname, view }: ReturnType<typeof useLocationKey>, pattern:
 
 function NavLinks({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => void }) {
     const location = useLocationKey()
+    // Trips waiting for the signed-in member: approvals, or bookings for the payer.
+    const tripCounts = useTripCounts()
     return (
         <ul className="space-y-1">
             {items.map((item) => {
@@ -109,6 +116,9 @@ function NavLinks({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => 
                         >
                             <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
                             {item.label}
+                            {item.href === '/trips' && tripCounts.total > 0 && (
+                                <span className="ml-auto rounded-full bg-indigo-500 px-1.5 py-0.5 text-xs font-semibold text-white" aria-label={`${tripCounts.total} waiting for you`}>{tripCounts.total}</span>
+                            )}
                         </Link>
                     </li>
                 )
