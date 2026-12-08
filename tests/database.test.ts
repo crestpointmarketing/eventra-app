@@ -542,3 +542,33 @@ test('trip requests: supervisor approval, payer booking, company isolation', asy
         assert.deepEqual(approvals.map((a) => [a.version, a.decision, Number(a.total_minor), a.over_policy]), [[1, 'approved', 318500, true]])
     } finally { await db.close() }
 })
+
+test('the company profile is shared within a company and invisible to others', async () => {
+    const db = await database()
+    const stranger = '10000000-0000-4000-8000-000000000007'
+    try {
+        await db.exec(`RESET ROLE;
+            INSERT INTO auth.users(id,email) VALUES('${stranger}','s@example.test');
+            INSERT INTO public.organizations(id,name) VALUES('7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000fe','Other Co');
+            INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES('${stranger}','member','7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000fe');`)
+        await asUser(db, owner)
+        const created = (await db.query<{ user_id: string; organization_id: string }>(
+            "INSERT INTO public.company_intelligence(company_description,core_products,user_id,organization_id) VALUES('Cloud services','[\"GPU cloud\"]',$1,$2) RETURNING user_id, organization_id",
+            [colleague, '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000fe'])).rows[0]
+        // The company and editor come from the session, not from the request.
+        assert.equal(created.user_id, owner)
+        assert.equal(created.organization_id, '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c000001')
+        await assert.rejects(db.query("INSERT INTO public.company_intelligence(company_description) VALUES('Second profile')"), /duplicate key/)
+        await asUser(db, colleague)
+        assert.equal((await db.query<{ company_description: string }>('SELECT company_description FROM public.company_intelligence')).rows[0].company_description, 'Cloud services')
+        await db.query("UPDATE public.company_intelligence SET company_description='GPU cloud and managed AI'")
+        assert.equal((await db.query<{ user_id: string }>('SELECT user_id FROM public.company_intelligence')).rows[0].user_id, colleague)
+        assert.equal((await db.query('DELETE FROM public.company_intelligence')).affectedRows, 0)
+        await asUser(db, stranger)
+        assert.equal((await db.query('SELECT * FROM public.company_intelligence')).rows.length, 0)
+        assert.equal((await db.query("UPDATE public.company_intelligence SET company_description='x'")).affectedRows, 0)
+        await db.query("INSERT INTO public.company_intelligence(company_description) VALUES('Other business')")
+        await asUser(db, owner)
+        assert.equal((await db.query('SELECT * FROM public.company_intelligence')).rows.length, 1)
+    } finally { await db.close() }
+})

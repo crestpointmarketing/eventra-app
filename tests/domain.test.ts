@@ -54,3 +54,13 @@ test('analytics groups event types regardless of stored spelling', async () => {
     assert.deepEqual(analyzeEventsByType([{ event_type: 'Conference' }, { event_type: 'conference' }, { event_type: 'trade_show' }, { event_type: null }]),
         { Conference: 2, 'Trade Show': 1, Unknown: 1 })
 })
+
+test('leads are qualified against the company profile, never a stand-in', async () => {
+    const { profileFromContext } = await import('../src/lib/ai/lead-qualification-service')
+    const empty = { dna: { products: [], industries: [], compliance: [] }, gtm: { icp: { companySizes: [], jobTitles: [], industries: [] }, dealSize: {}, differentiators: [] }, ai_rules: { behaviors: [] } }
+    assert.equal(profileFromContext(empty as never), null)
+    const profile = profileFromContext({ ...empty, dna: { ...empty.dna, products: ['GPU cloud'], industries: ['Healthcare'] }, gtm: { ...empty.gtm, icp: { companySizes: ['1000+'], jobTitles: ['CTO'], industries: ['Life sciences'] } } } as never)!
+    assert.deepEqual(profile.products, ['GPU cloud'])
+    assert.deepEqual(profile.targetIndustries, ['Healthcare', 'Life sciences'])
+    assert.deepEqual(profile.idealCustomerProfile.jobRoles, ['CTO'])
+})
