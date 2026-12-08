@@ -572,3 +572,54 @@ test('the company profile is shared within a company and invisible to others', a
         assert.equal((await db.query('SELECT * FROM public.company_intelligence')).rows.length, 1)
     } finally { await db.close() }
 })
+
+test('events created from Discover land in the library, linked once, without duplicates', async () => {
+    const db = await database()
+    const result = (name: string, url: string, organizer: string, city = 'Las Vegas') => JSON.stringify({ search: {
+        name, sources: [{ kind: 'official_edition', url }],
+        resolved: {
+            city: { value: city, status: 'verified', evidence: [{ quote: `Held in ${city}`, sourceUrl: url, status: 'verified' }] },
+            country: { value: 'United States', status: 'verified', evidence: [{ quote: 'USA', sourceUrl: url, status: 'verified' }] },
+            organizer: { value: organizer, status: 'verified', evidence: [] },
+            series: { value: null, status: 'unknown', evidence: [] },
+            start_date: { value: '2028-08-01', status: 'verified', evidence: [{ quote: 'August 1-3, 2028', sourceUrl: url, status: 'verified' }] },
+        },
+    } })
+    const create = async (name: string, start: string | null, metadata: string) => (await db.query<{ id: string }>(
+        'INSERT INTO public.events(name,event_type,owner_id,start_date,end_date,metadata) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',
+        [name, 'Summit', owner, start, start, metadata])).rows[0].id
+    try {
+        await asUser(db, owner)
+        // An existing series with its 2027 edition already linked to another event.
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name,organizer,website_url) VALUES('Ai4','Ai4','https://ai4.io/') RETURNING id")).rows[0].id
+        await db.query("INSERT INTO public.event_editions(series_id,name,year,legacy_event_id) VALUES($1,'Ai4 2027',2027,$2)", [series, event])
+
+        // Same website, next year: the series is reused and a 2028 edition is created and linked.
+        const e2028 = await create('Ai4 2028', '2028-08-01', result('Ai4 2028', 'https://www.ai4.io/vegas', 'Ai4'))
+        const edition = (await db.query<any>('SELECT e.id, e.series_id, e.year, e.city, e.date_precision, e.legacy_event_id, p.participation_type, p.event_id FROM public.event_editions e JOIN public.company_participations p ON p.edition_id = e.id WHERE e.legacy_event_id = $1', [e2028])).rows[0]
+        assert.deepEqual([edition.series_id, edition.year, edition.city, edition.date_precision, edition.participation_type, edition.event_id], [series, 2028, 'Las Vegas', 'exact', 'watching', e2028])
+        assert.deepEqual((await db.query<any>('SELECT field_key, quote FROM public.edition_facts WHERE edition_id=$1 ORDER BY field_key', [edition.id])).rows.map((f) => f.field_key), ['city', 'country', 'start_date'])
+        // Linking again changes nothing.
+        assert.equal((await db.query<{ r: string }>('SELECT public.link_event_to_library($1) AS r', [e2028])).rows[0].r, edition.id)
+        assert.equal((await db.query('SELECT * FROM public.event_editions')).rows.length, 2)
+
+        // A duplicate of an event already in the library is left unlinked, not duplicated.
+        const dup = await create('Ai4 2027 (copy)', '2027-08-02', result('Ai4 2027', 'https://ai4.io/', 'Ai4'))
+        assert.equal((await db.query('SELECT * FROM public.event_editions WHERE legacy_event_id=$1', [dup])).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.event_editions')).rows.length, 2)
+
+        // A new event series: created from the search result, named without the year.
+        const fresh = await create('HLTH 2028', '2028-10-15', result('HLTH 2028', 'https://www.hlth.com/2028', 'HLTH Inc.'))
+        const s = (await db.query<any>('SELECT s.name, s.organizer, s.website_url FROM public.event_series s JOIN public.event_editions e ON e.series_id=s.id WHERE e.legacy_event_id=$1', [fresh])).rows[0]
+        assert.deepEqual(s, { name: 'HLTH', organizer: 'HLTH Inc.', website_url: 'https://www.hlth.com/' })
+
+        // No year anywhere: nothing is created, and the event itself is still saved.
+        const undated = await create('Some Summit', null, result('Some Summit', 'https://some.example/', 'X'))
+        assert.equal((await db.query('SELECT * FROM public.event_editions WHERE legacy_event_id=$1', [undated])).rows.length, 0)
+        // Events typed in by hand are not touched.
+        const manual = (await db.query<{ id: string }>("INSERT INTO public.events(name,event_type,owner_id,start_date) VALUES('Manual 2028','Summit',$1,'2028-01-01') RETURNING id", [owner])).rows[0].id
+        assert.equal((await db.query('SELECT * FROM public.event_editions WHERE legacy_event_id=$1', [manual])).rows.length, 0)
+        await asUser(db, outsider)
+        await assert.rejects(db.query('SELECT public.link_event_to_library($1)', [manual]), /Membership required/)
+    } finally { await db.close() }
+})
