@@ -190,7 +190,7 @@ export default function TripPage({ params }: { params: Promise<{ id: string }> }
 
             {canDecide && <ApproverPanel trip={trip} />}
 
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+            <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="min-w-0 space-y-6">
                     {editable && detail ? (
                         <>
@@ -216,7 +216,7 @@ export default function TripPage({ params }: { params: Promise<{ id: string }> }
                 </div>
 
                 <aside className="space-y-6">
-                    <section className="space-y-4 rounded-2xl border border-border bg-card p-5 lg:sticky lg:top-6">
+                    <section className="space-y-4 rounded-2xl border border-border bg-card p-5 xl:sticky xl:top-6">
                         <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Summary</h2>
                         <CostSummary trip={trip} setup={setup} />
                         {!editable && trip.total_minor !== null && <p className="text-xs text-muted-foreground">Submitted total (version {trip.version}): {formatMinor(trip.total_minor, trip.currency)}</p>}

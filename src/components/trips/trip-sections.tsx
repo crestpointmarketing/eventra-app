@@ -142,7 +142,7 @@ export function PassSection({ trip, detail }: { trip: Trip; detail: AtlasDetail 
                     })}
                 </ul>
             )}
-            <form className="grid gap-3 sm:grid-cols-[1fr_140px_auto] sm:items-end" onSubmit={(e) => {
+            <form className="grid gap-3 md:grid-cols-[minmax(0,1fr)_140px_auto] md:items-end" onSubmit={(e) => {
                 e.preventDefault()
                 save.mutate({ kind: 'ticket', label: custom.name.trim(), amount_minor: requireMoney(custom.price, 'pass price'), ticket_type_id: null, uses_included_pass: false, quantity: 1, details: {} }, { onSuccess: () => setCustom({ name: '', price: '' }) })
             }}>
@@ -182,7 +182,7 @@ export function FlightSection({ trip, detail }: { trip: Trip; detail: AtlasDetai
                 {link && <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">Search {from} → {form.to} on Google Flights<ExternalLink className="h-3.5 w-3.5" /></a>}
             </div>
             <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined) }}>
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 md:grid-cols-3">
                     <div className="space-y-1.5"><Label htmlFor="f-to">Destination airport</Label><Input id="f-to" maxLength={3} value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value.toUpperCase() })} /></div>
                     <div className="space-y-1.5"><Label htmlFor="f-airline">Airline</Label><Input id="f-airline" value={form.airline} onChange={(e) => setForm({ ...form, airline: e.target.value })} placeholder="American" /></div>
                     <div className="space-y-1.5"><Label htmlFor="f-price">Round-trip fare (USD)</Label><MoneyInput id="f-price" value={form.price} onChange={(v) => setForm({ ...form, price: v })} /></div>
@@ -249,8 +249,8 @@ export function HotelSection({ trip, detail, hotels, policy }: { trip: Trip; det
             ) : <p className="text-sm text-muted-foreground">No official hotels are recorded for this event. Add them on the event&apos;s library page, or search below.</p>}
             {search && <a href={search} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">Find hotels near the venue within {formatMinor(cap, policy.currency)} a night<ExternalLink className="h-3.5 w-3.5" /></a>}
             <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined) }}>
-                <div className="grid gap-3 sm:grid-cols-[1fr_140px_100px]">
-                    <div className="space-y-1.5"><Label htmlFor="h-name">Hotel</Label><Input id="h-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value, hotelId: null })} /></div>
+                <div className="space-y-1.5"><Label htmlFor="h-name">Hotel</Label><Input id="h-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value, hotelId: null })} /></div>
+                <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5"><Label htmlFor="h-rate">Room per night (USD)</Label><MoneyInput id="h-rate" value={form.rate} onChange={(v) => setForm({ ...form, rate: v })} /></div>
                     <div className="space-y-1.5"><Label htmlFor="h-nights">Nights</Label><Input id="h-nights" inputMode="numeric" value={form.nights} onChange={(e) => setForm({ ...form, nights: e.target.value })} /></div>
                 </div>
@@ -283,7 +283,7 @@ function OtherRow({ trip, item }: { trip: Trip; item: TripItem }) {
     const remove = useTripMutation(() => deleteItem(item.id), 'Removed')
     const dirty = label !== item.label || amount !== fromMinor(item.amount_minor)
     return (
-        <li className="grid gap-2 sm:grid-cols-[1fr_130px_auto] sm:items-center">
+        <li className="grid gap-2 md:grid-cols-[minmax(0,1fr)_130px_auto] md:items-center">
             <Input aria-label="What" value={label} onChange={(e) => setLabel(e.target.value)} />
             <MoneyInput id={`o-${item.id}`} value={amount} onChange={setAmount} />
             <div className="flex gap-1">
@@ -315,7 +315,7 @@ export function OtherCostsSection({ trip, policy }: { trip: Trip; policy: Travel
                     <ul className="space-y-2">{g.items.map((i) => <OtherRow key={i.id} trip={trip} item={i} />)}</ul>
                 </div>
             ))}
-            <form className="grid gap-2 sm:grid-cols-[150px_1fr_130px_auto] sm:items-end" onSubmit={(e) => {
+            <form className="grid gap-2 md:grid-cols-[150px_minmax(0,1fr)_130px_auto] md:items-end" onSubmit={(e) => {
                 e.preventDefault()
                 add.mutate({ kind: draft.kind, label: draft.label.trim() || (draft.kind === 'ground' ? 'Local transportation' : draft.kind === 'meals' ? 'Meals' : 'Other'), amount_minor: requireMoney(draft.amount, 'amount') }, { onSuccess: () => setDraft({ ...draft, label: '', amount: '' }) })
             }}>
