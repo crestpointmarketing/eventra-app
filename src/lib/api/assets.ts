@@ -166,7 +166,11 @@ export async function deleteAsset(assetId: string) {
     if (!user) throw new Error('Please sign in again')
     const { data: asset, error: fetchError } = await db.from('assets').select('file_url,uploaded_by').eq('id', assetId).single()
     if (fetchError) throw fetchError
-    if (asset.uploaded_by !== user.id) throw new Error('Only the uploader can delete this file')
+    // Same rule as the database policies on assets and storage: the uploader, or an administrator.
+    if (asset.uploaded_by !== user.id) {
+        const { data: isAdmin } = await db.rpc('is_eventra_admin')
+        if (isAdmin !== true) throw new Error('Only the uploader or an administrator can delete this file')
+    }
     const path = assetStoragePath(asset.file_url)
     if (path) {
         const { error } = await db.storage.from('event-assets').remove([path])

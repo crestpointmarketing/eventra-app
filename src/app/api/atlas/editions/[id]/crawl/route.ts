@@ -14,10 +14,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!z.uuid().safeParse(id).success) return NextResponse.json({ error: 'Invalid event' }, { status: 400 })
     // Read through the member's own session first, so access rules decide what can be refreshed.
     const db = await createClient()
+    const { data: { user } } = await db.auth.getUser()
+    if (!user) return NextResponse.json({ error: 'Please sign in again.' }, { status: 401 })
     const { data: edition } = await db.from('event_editions').select('id').eq('id', id).maybeSingle()
     if (!edition) return NextResponse.json({ error: 'Event not found' }, { status: 404 })
     try {
-        const result = await refreshEditionFromSite(id)
+        const result = await refreshEditionFromSite(id, user.id)
         if ('refused' in result) return NextResponse.json({ error: result.refused }, { status: 409 })
         return NextResponse.json(result)
     } catch (error) {

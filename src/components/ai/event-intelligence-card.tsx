@@ -160,12 +160,13 @@ export function EventIntelligenceCard({ eventId, eventName }: EventIntelligenceC
                                 <div className="flex items-center gap-2">
                                     <TrendingUp className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                                     <h4 className="font-semibold text-sm text-zinc-900 dark:text-white">ROI Insights</h4>
+                                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-white/60">AI estimate, not measured</span>
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="bg-white dark:bg-zinc-800/50 p-3 rounded-lg border border-zinc-200 dark:border-zinc-700">
                                         <p className="text-xs text-zinc-500 dark:text-white/50 mb-1">Expected Attendance</p>
                                         <p className="text-lg font-semibold text-zinc-900 dark:text-white">
-                                            {profile.roiInsights.expectedAttendance.min}-{profile.roiInsights.expectedAttendance.max}
+                                            {profile.roiInsights.expectedAttendance ? `${profile.roiInsights.expectedAttendance.min.toLocaleString('en-US')}–${profile.roiInsights.expectedAttendance.max.toLocaleString('en-US')}` : 'Unknown'}
                                         </p>
                                     </div>
                                     <div className="bg-white dark:bg-zinc-800/50 p-3 rounded-lg border border-zinc-200 dark:border-zinc-700">
@@ -220,7 +221,7 @@ export function EventIntelligenceCard({ eventId, eventName }: EventIntelligenceC
                                             {Object.entries(profile.budgetBreakdown).map(([category, data]) => (
                                                 <div key={category} className="space-y-1">
                                                     <div className="flex justify-between text-xs">
-                                                        <span className="text-zinc-600 dark:text-white/60 capitalize">{category}</span>
+                                                        <span className="text-zinc-600 dark:text-white/60 capitalize">{category.replace(/_/g, ' ')}</span>
                                                         <span className="font-medium text-zinc-900 dark:text-white">{data.percentage}%</span>
                                                     </div>
                                                     <Progress value={data.percentage} className="h-2" />

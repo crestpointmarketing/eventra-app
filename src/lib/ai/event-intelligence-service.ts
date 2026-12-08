@@ -19,16 +19,10 @@ export interface EventProfile {
         fitScore: number // 0-100
         reasoning: string
     }>
-    budgetBreakdown: {
-        venue: { percentage: number; recommendation: string }
-        marketing: { percentage: number; recommendation: string }
-        catering: { percentage: number; recommendation: string }
-        technology: { percentage: number; recommendation: string }
-        speakers: { percentage: number; recommendation: string }
-        miscellaneous: { percentage: number; recommendation: string }
-    }
+    /** Budget split from the exhibitor's side; keys come from the model. */
+    budgetBreakdown: Record<string, { percentage: number; recommendation: string }>
     roiInsights: {
-        expectedAttendance: { min: number; max: number }
+        expectedAttendance?: { min: number; max: number }
         leadGenerationPotential: 'low' | 'medium' | 'high' | 'very_high'
         networkingValue: 'low' | 'medium' | 'high' | 'very_high'
         brandAwareness: 'low' | 'medium' | 'high' | 'very_high'
@@ -89,19 +83,19 @@ Using what you find online about this specific event, return a JSON object with 
     { "industry": "Industry Name", "fitScore": 95, "reasoning": "specific reason based on event content" }
   ],
   "budgetBreakdown": {
-    "venue": { "percentage": 30, "recommendation": "specific advice for this event type" },
-    "marketing": { "percentage": 25, "recommendation": "specific advice" },
-    "catering": { "percentage": 20, "recommendation": "specific advice" },
-    "technology": { "percentage": 10, "recommendation": "specific advice" },
-    "speakers": { "percentage": 10, "recommendation": "specific advice" },
-    "miscellaneous": { "percentage": 5, "recommendation": "specific advice" }
+    "booth_or_sponsorship": { "percentage": 45, "recommendation": "what to buy at this event (booth size, sponsorship tier) and why" },
+    "passes": { "percentage": 10, "recommendation": "which passes the team needs beyond any included with the booth" },
+    "travel_and_hotel": { "percentage": 25, "recommendation": "advice for flights and hotels for this location and dates" },
+    "booth_build_and_shipping": { "percentage": 10, "recommendation": "booth build, furniture, power, shipping" },
+    "marketing_and_meetings": { "percentage": 7, "recommendation": "pre-show outreach, giveaways, customer meetings" },
+    "contingency": { "percentage": 3, "recommendation": "unexpected costs" }
   },
   "roiInsights": {
     "expectedAttendance": { "min": 500, "max": 1000 },
     "leadGenerationPotential": "high",
     "networkingValue": "very_high",
     "brandAwareness": "high",
-    "estimatedROI": "specific ROI estimate with reasoning"
+    "estimatedROI": "a hedged estimate with the assumptions behind it, or \"Not enough information\""
   },
   "recommendations": ["5-7 specific, actionable recommendations for sponsoring or attending this event"],
   "summary": "2-sentence summary based on what you found about this event online"
@@ -136,8 +130,8 @@ Return ONLY valid JSON. Use real data from your search — do NOT use generic pl
                 companySize: []
             },
             suitableIndustries: analysis.suitableIndustries || [],
-            budgetBreakdown: analysis.budgetBreakdown || getDefaultBudgetBreakdown(),
-            roiInsights: analysis.roiInsights || getDefaultROIInsights(),
+            budgetBreakdown: analysis.budgetBreakdown,
+            roiInsights: analysis.roiInsights,
             recommendations: analysis.recommendations || [],
             summary: analysis.summary || `${event.event_type} event focused on ${event.name}`
         }
@@ -188,23 +182,3 @@ Make it engaging and suitable for marketing materials.`
 // Helper Functions
 // ============================================================================
 
-function getDefaultBudgetBreakdown() {
-    return {
-        venue: { percentage: 30, recommendation: 'Allocate for location rental and setup' },
-        marketing: { percentage: 25, recommendation: 'Invest in promotion and advertising' },
-        catering: { percentage: 20, recommendation: 'Provide quality food and beverages' },
-        technology: { percentage: 10, recommendation: 'AV equipment and tech support' },
-        speakers: { percentage: 10, recommendation: 'Expert presenters and facilitators' },
-        miscellaneous: { percentage: 5, recommendation: 'Contingency and unexpected costs' }
-    }
-}
-
-function getDefaultROIInsights() {
-    return {
-        expectedAttendance: { min: 50, max: 100 },
-        leadGenerationPotential: 'medium' as const,
-        networkingValue: 'medium' as const,
-        brandAwareness: 'medium' as const,
-        estimatedROI: '150-200% based on typical event metrics'
-    }
-}
