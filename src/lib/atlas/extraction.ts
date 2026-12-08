@@ -357,13 +357,14 @@ export function verifyExtraction(raw: RawExtraction, documentText: string, trunc
 }
 
 /**
- * An official hotel must be named in its quote, and any rate or book-by date must be stated
- * there too (a rate without a currency is not a rate).
+ * An official hotel must be named in its quote or, word for word, in the text; any rate or
+ * book-by date must be stated in the quote (a rate without a currency is not a rate).
  */
 export function hotelSupported(h: { name: string; nightly_rate?: number | null; currency?: string | null; booking_deadline?: string | null; quote: string }, documentText: string, editionYear?: number) {
     const quote = normalizeForMatch(h.quote)
+    // Named in its quote, or (the quote often says "the room block is full") named word for word in the text.
     const word = normalizeForMatch(h.name).split(' ').find((w) => w.length >= 4 && !['hotel', 'resort', 'suites', 'the'].includes(w))
-    if (word && !quote.includes(word)) return false
+    if (word && !quote.includes(word) && !normalizeForMatch(documentText).includes(normalizeForMatch(h.name))) return false
     if (h.nightly_rate != null && (!h.currency || !numberInQuote(h.nightly_rate, h.quote))) return false
     if (h.booking_deadline && (!dateInQuote(h.booking_deadline, h.quote) || !dateFitsEdition(h.booking_deadline, editionYear))) return false
     return documentText.length > 0
@@ -454,7 +455,7 @@ export function buildExtractionPrompt(input: { editionName: string; year: number
                 'Ignore counters that show 0 or a placeholder; they are animations, not facts.',
                 'deadlines: every dated cut-off or step for exhibitors, sponsors or speakers. move_in and move_out are only exhibitor set-up and breakdown, never attendee arrival or departure advice. Leave out any deadline whose date is not written.',
                 "contacts: organizer staff only, not the reader's own company.",
-                'hotels: hotels the organizer names for this event (official, partner or room-block hotels), with the event rate per night and the book-by date only when stated. Not hotels merely described as nearby attractions.',
+                'hotels: hotels the organizer names for this event (official, partner or room-block hotels), with the event rate per night and the book-by date only when stated. Not hotels merely described as nearby attractions. The quote is the sentence that names the hotel (and states its rate, if any).',
                 'summary: one or two plain sentences on what the document is and what it covers.',
             ].join('\n'),
         },

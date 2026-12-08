@@ -396,6 +396,10 @@ test('official hotels: named in the quote, rates and dates stated there, links o
     assert.deepEqual(x.hotels.map((h) => [h.name, h.nightly_rate, h.booking_deadline, h.booking_url]), [['The Venetian Resort', 159, '2027-07-10', 'https://book.passkey.com/go/ai4-2027']])
     assert.equal(x.dropped, 2)
     assert.equal(hotelSupported({ name: 'Venetian', nightly_rate: 159, currency: null, quote: 'Venetian $159' }, doc), false)
+    // Real page: the quote is about the room block, the hotel is named elsewhere on the page.
+    const ptc = 'Hotel & Travel Hilton Hawaiian Village Waikiki Beach Resort 2005 Kalia Road Honolulu. Hotel The PTC’27 room block is fully booked.'
+    assert.equal(hotelSupported({ name: 'Hilton Hawaiian Village Waikiki Beach Resort', quote: 'The PTC’27 room block is fully booked.' }, ptc), true)
+    assert.equal(hotelSupported({ name: 'Halekulani', quote: 'The PTC’27 room block is fully booked.' }, ptc), false)
     assert.equal(extractionIsEmpty({ ...x, hotels: x.hotels }), false)
 
     // A crawl adds only hotels not yet listed, once each.
