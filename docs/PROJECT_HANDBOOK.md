@@ -88,7 +88,7 @@ Discover（AI 搜索 + 官网证据核验）
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase 公钥（受 RLS 约束） | 浏览器 |
 | `OPENAI_API_KEY` | 所有 GPT 功能，含 Discover 联网找活动 | 仅服务端 |
 | `EVENT_SEARCH_MODEL` | 可选：Discover 联网找活动用的模型，默认 `gpt-5.5`（便宜一档可设 `gpt-5.4-mini`，找到的少约 4 成） | 仅服务端 |
-| `PERPLEXITY_API_KEY` | 活动分析（`event-intelligence-service.ts`）；Discover 已不用 | 仅服务端 |
+| `PERPLEXITY_API_KEY` | 活动分析（`event-intelligence-service.ts`）；Discover 的第二个搜索引擎（没配就只用 OpenAI） | 仅服务端 |
 | `SUPABASE_SERVICE_ROLE_KEY` | 仅搜索 worker 使用（绕过 RLS） | 仅服务端，绝不能加 `NEXT_PUBLIC_` |
 | `CRON_SECRET` | cron 路由的 Bearer 校验 | 仅服务端 |
 
@@ -444,7 +444,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 1. **条件** `search-contract.ts`：`searchCriteriaSchema`（strict；mode discover|specific；日期、国家/州/市、`regions`、类型、行业、技术、关键词 any/all/exclude、主办方、受众、includePast、advanced）。`SEARCH_FIELDS` = 核心字段 + 高级字段 + `PROFILE_FIELDS`（country_count、speaker_count、exhibitor_count，仅展示，不参与匹配和 Verified 判定）。
 2. **创建** `POST /api/discover-events` → `create_event_search` RPC → 返回 202，用 `after()` 立即在本次请求里跑 worker。
-3. **Worker** `search-worker.ts`：claim 租约 → `search-discovery.ts` 把条件拆成最多 6 句自然语言搜索（地区 × 会议/展览，再按话题）→ 同时调用 OpenAI Responses API + `web_search`（`EVENT_SEARCH_MODEL`，默认 gpt-5.5，结构化输出 name / official_url / organizer / organizer_url）→ 轮流合并、按名称（去掉年份）和网址去重，最多 60 个（加上用户给的 URL）→ 每批 6 个核验 → 每步 checkpoint（只更新持有 `lease_token` 的行）→ 215 秒预算用完就重新排队，交给每分钟的 cron 续跑 → 去重 → `completed` / `warnings` / `failed`。
+3. **Worker** `search-worker.ts`：claim 租约 → **规划**：`planSearches`（gpt-5.4-mini）把条件拆成 8–12 句自然语言搜索（每个话题分开、地区拆到国家/片区、会议与展览分开），失败时退回固定拆分 `buildSearchQueries` → **展会库先行**：`search-library.ts` 取符合日期、地区、线下/线上、话题（`libraryTopics` 从筛选和请求文字里取，如 "AI, AI infrastructure and data center…" → AI / AI infrastructure / data center）的届次，最多 40 个，排在最前 → **联网找**：`discoverCandidates` 同时跑 OpenAI Responses + `web_search`（`EVENT_SEARCH_MODEL`，默认 gpt-5.5）和 Perplexity `sonar-pro`；OpenAI 每句在 110 秒内答完的再用 `previous_response_id` 追问一轮「还有哪些不在上面」（不重试，整体 170 秒内）→ 合并：展会库在前，其余轮流取、按名称（去年份、the、序数词）和网址去重，最多 150 个（加上用户给的 URL）→ 每批 8 个核验 → 每步 checkpoint（只更新持有 `lease_token` 的行）→ 215 秒预算用完就重新排队，交给每分钟的 cron 续跑 → 去重 → `completed` / `warnings` / `failed`。
 4. **核验** `search-research.ts`：
    - `fetchPublicText`（`lib/security/public-fetch.ts`：每跳 DNS 固定、只允许公网单播地址、80/443 端口、512KB、≤3 次跳转、8 秒）；
    - 聚合站点（eventbrite、10times…）记为 third_party；
@@ -458,9 +458,9 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 不变式（改代码时不得破坏）：绝不编造；Unknown ≠ No；prefer 规则只影响排序不排除；推断的受众不算已核实；不做汇率换算，不从 "$" 推断 USD；活动日期不能当截止日期；HTTP 200 不是证据；搜索本身从不写入组合，只有用户确认导入才写。
 
-测试：`tests/search-evaluation.test.ts`（17 项）和 `tests/search-discovery.test.ts`（拆分搜索、合并去重、州/省、线下、话题同义词、类型、自有网站、名称清理）覆盖以上规则；改评估逻辑必须补测试。
+测试：`tests/search-evaluation.test.ts`（17 项）和 `tests/search-discovery.test.ts`（拆分搜索、合并去重、州/省、线下、话题同义词、类型、自有网站、名称清理）、`tests/search-library.test.ts`（话题提取、展会库匹配、展会库优先合并、规划输入）覆盖以上规则；改评估逻辑必须补测试。
 
-实测（2026-12-08，同一条件「2027 北美+欧洲 AI/数据中心，线下」）：旧流程 Perplexity 一次搜索 2 个；新流程 60 个候选（找 49 秒、核验约 170 秒，超过 215 秒的部分由 cron 续跑），46 个有日期、43 个有城市。
+实测（同一条件「2027 北美+欧洲 AI/数据中心」）：旧流程 Perplexity 一次搜索 2 个；#49（6 句 OpenAI）线上 40 个，只覆盖参照集（4 次不同方法合并去重的 168 个）的 23%；现流程（2026-12-09）规划 6 秒、找 130 秒，候选达到 150 上限，覆盖参照集 43%，另有 72 个参照集里没有的（含展会库 23 个）——满足条件的活动至少 240 个，所以 150 仍不是全部，结果页会提示收窄条件。核验 150 个约需 3 轮 worker（cron 续跑）。
 
 ---
 
@@ -591,7 +591,8 @@ export async function POST(request: NextRequest) {
 
 | PR | 内容 |
 |---|---|
-| — | Discover 改用 OpenAI 联网搜索（`search-discovery.ts`）：拆成最多 6 句搜索同时跑，候选 16 → 60，核验并发 2 → 6；官方归属、国家、线下、话题、类型的判定放宽（见第 9 节）；默认 All Results 标签 |
+| — | Discover 找得更全：规划 8–12 句搜索、展会库先行、OpenAI 追问第二轮、Perplexity 并行，候选上限 60 → 150，核验并发 8 |
+| #49 | Discover 改用 OpenAI 联网搜索（`search-discovery.ts`）：拆成最多 6 句搜索同时跑，候选 16 → 60，核验并发 2 → 6；官方归属、国家、线下、话题、类型的判定放宽（见第 9 节）；默认 All Results 标签 |
 | #46 | Discover 导入的活动自动进展会库（触发器 `events_link_library` → `link_event_to_library`：按搜索键、官网域名、系列名+主办方匹配；同一届已属于别的活动则不重复建）；活动页 Eventra Library 链接 / Add to Library |
 | #45 | `src/types/database.ts` 改为从生产库生成（`npm run db:types`），客户端暂未切到带类型的泛型 |
 | #44 | 公司资料改为每家公司一份共享（`company_intelligence.organization_id`）；线索评分改用公司资料，不再用内置的假资料；资料接口只写白名单字段 |
