@@ -365,3 +365,36 @@ test('a confirmed name can settle the event type; Hawai‘i counts as Hawaii', (
         ),
     )
 })
+
+test('a 2027 event whose page still shows 2026 dates is not excluded as ended', () => {
+    const old = candidate({
+        ...base,
+        name: 'Oracle AI World 2027',
+        start_date: '2026-10-13',
+        end_date: '2026-10-16',
+    })
+    const result = evaluateCandidate(old, criteria(), '2026-12-09')
+    assert.equal(result.category, 'verification')
+    assert.equal(
+        evaluateCandidate(
+            old,
+            criteria({ startDate: '2027-01-01', endDate: '2027-12-31' }),
+            '2026-12-09',
+        ).category,
+        'verification',
+    )
+    // An edition named for the year that really has ended is still excluded.
+    assert.equal(
+        evaluateCandidate(
+            candidate({
+                ...base,
+                name: 'Healthcare Summit 2026',
+                start_date: '2026-12-03',
+                end_date: '2026-12-03',
+            }),
+            criteria(),
+            '2026-12-09',
+        ).category,
+        'excluded',
+    )
+})
