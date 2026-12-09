@@ -24,7 +24,7 @@ export function normalized(value: string) {
         .trim()
         .replace(/\s+/g, ' ')
 }
-function countryName(value: string) {
+export function countryName(value: string) {
     const text = normalized(value)
     const aliases: Record<string, string> = {
         us: 'united states',

@@ -44,3 +44,13 @@ export function regionOf(country: string): SearchRegion | null {
         if (countries.includes(country)) return region as SearchRegion
     return null
 }
+
+/** Whether a normalized phrase is only a region or country name (keeps places out of topic words). */
+export function isPlaceName(phrase: string) {
+    return (
+        Object.keys(REGION_COUNTRIES).some(
+            (region) =>
+                region.toLowerCase().replace(/[^a-z]+/g, ' ').trim() === phrase,
+        ) || Object.values(REGION_COUNTRIES).some((list) => list.includes(phrase))
+    )
+}

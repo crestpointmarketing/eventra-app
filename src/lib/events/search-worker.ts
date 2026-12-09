@@ -4,11 +4,12 @@ import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { searchCriteriaSchema, type SearchJob } from './search-contract'
 import { verifyCandidate } from './search-research'
 import {
-    buildSearchQueries,
     discoverCandidates,
     MAX_CANDIDATES,
+    planSearches,
     type CandidateSeed,
 } from './search-discovery'
+import { librarySeeds } from './search-library'
 import { deduplicateResults, evaluateCandidate } from './search-evaluation'
 
 export function searchEnvironment() {
@@ -56,11 +57,16 @@ export async function runSearchWorker(
         if (!job.queries.length)
             await checkpoint({
                 stage: 'Building search queries',
-                queries: buildSearchQueries(criteria),
+                queries: await planSearches(criteria),
             })
         if (!job.candidates.length && !job.results.length) {
             await checkpoint({ stage: 'Finding candidate events' })
-            const candidates = await discoverCandidates(job.queries, criteria)
+            const library = await librarySeeds(db, criteria).catch(() => [])
+            const candidates = await discoverCandidates(
+                job.queries,
+                criteria,
+                library,
+            )
             if (
                 criteria.pageUrl &&
                 !candidates.some((c) => c.url === criteria.pageUrl)
@@ -84,8 +90,8 @@ export async function runSearchWorker(
             })
         }
         const done = new Set(job.results.map((r) => r.id))
-        // Each candidate's pages are fetched and read in parallel with five others.
-        const BATCH = 6
+        // Each candidate's pages are fetched and read in parallel with seven others.
+        const BATCH = 8
         for (let i = 0; i < job.candidates.length; i += BATCH) {
             const batch = job.candidates
                 .slice(i, i + BATCH)
