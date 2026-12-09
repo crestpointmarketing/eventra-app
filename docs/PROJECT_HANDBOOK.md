@@ -86,8 +86,9 @@ Discover（AI 搜索 + 官网证据核验）
 |---|---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | 必须是 `https://tbicyyhprqbhimhrihgn.supabase.co` | 浏览器 |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase 公钥（受 RLS 约束） | 浏览器 |
-| `OPENAI_API_KEY` | 所有 GPT 功能 | 仅服务端 |
-| `PERPLEXITY_API_KEY` | 活动发现（sonar-pro）与活动分析 | 仅服务端 |
+| `OPENAI_API_KEY` | 所有 GPT 功能，含 Discover 联网找活动 | 仅服务端 |
+| `EVENT_SEARCH_MODEL` | 可选：Discover 联网找活动用的模型，默认 `gpt-5.5`（便宜一档可设 `gpt-5.4-mini`，找到的少约 4 成） | 仅服务端 |
+| `PERPLEXITY_API_KEY` | 活动分析（`event-intelligence-service.ts`）；Discover 已不用 | 仅服务端 |
 | `SUPABASE_SERVICE_ROLE_KEY` | 仅搜索 worker 使用（绕过 RLS） | 仅服务端，绝不能加 `NEXT_PUBLIC_` |
 | `CRON_SECRET` | cron 路由的 Bearer 校验 | 仅服务端 |
 
@@ -443,20 +444,23 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 1. **条件** `search-contract.ts`：`searchCriteriaSchema`（strict；mode discover|specific；日期、国家/州/市、`regions`、类型、行业、技术、关键词 any/all/exclude、主办方、受众、includePast、advanced）。`SEARCH_FIELDS` = 核心字段 + 高级字段 + `PROFILE_FIELDS`（country_count、speaker_count、exhibitor_count，仅展示，不参与匹配和 Verified 判定）。
 2. **创建** `POST /api/discover-events` → `create_event_search` RPC → 返回 202，用 `after()` 立即在本次请求里跑 worker。
-3. **Worker** `search-worker.ts`：claim 租约 → 生成查询 → Perplexity `sonar-pro` 找候选（最多 16 个，加上用户给的 URL）→ 每批 2 个核验 → 每步 checkpoint（只更新持有 `lease_token` 的行）→ 215 秒预算用完就重新排队，交给每分钟的 cron 续跑 → 去重 → `completed` / `warnings` / `failed`。
+3. **Worker** `search-worker.ts`：claim 租约 → `search-discovery.ts` 把条件拆成最多 6 句自然语言搜索（地区 × 会议/展览，再按话题）→ 同时调用 OpenAI Responses API + `web_search`（`EVENT_SEARCH_MODEL`，默认 gpt-5.5，结构化输出 name / official_url / organizer / organizer_url）→ 轮流合并、按名称（去掉年份）和网址去重，最多 60 个（加上用户给的 URL）→ 每批 6 个核验 → 每步 checkpoint（只更新持有 `lease_token` 的行）→ 215 秒预算用完就重新排队，交给每分钟的 cron 续跑 → 去重 → `completed` / `warnings` / `failed`。
 4. **核验** `search-research.ts`：
    - `fetchPublicText`（`lib/security/public-fetch.ts`：每跳 DNS 固定、只允许公网单播地址、80/443 端口、512KB、≤3 次跳转、8 秒）；
    - 聚合站点（eventbrite、10times…）记为 third_party；
-   - 主办方页与活动页相互印证才算 `official_edition`；
+   - 官方归属（`official_edition`）两种证据之一：① 主办方网站链接到活动所在网站，且两站相同或活动页回链主办方，活动名和主办方名都出现在页面上（没给主办方网址时用活动网站首页）；② 活动有自己的网站：首页 `<title>` 第一段或 `og:site_name` 去掉年份和 Home/Welcome 后**等于**活动名（`siteIsNamedFor`）；
    - 最多再跟 2 个同域报名/赞助/演讲页面；
    - 取活动页 og:image 作为封面；
    - `gpt-4o-mini` 抽取字段，要求**逐字引用原文**；`validateEvidence` 校验引用确实在网页里，`valueSupported` 按字段类型校验上下文（日期须含年月日、价格须有票价语境等），不满足就降为 unverified。
-5. **评估** `search-evaluation.ts`：`resolveField`（多个已核实值不一致 → `conflict`）；分类：任一必需条件失败 → **excluded**；任一必需条件未知、核心字段冲突或有警告 → **verification**；否则 **strict**。`seriesKey` = 系列名 + 主办方 + 官网域名；`editionKey` = seriesKey + 起止日期（日期确认后才有）。区域匹配用 `lib/events/regions.ts`。
+5. **评估** `search-evaluation.ts`（2026-12-08 放宽，规则仍须有原文依据）：国家可由引用里城市后的美国州/加拿大省（", CA"、", Ontario"）确认，缩写只认大写（"US" 算，"join us" 不算）；只有用户筛选了线下/线上才检查，已核实的场馆城市算线下，hybrid 两边都算；话题用同义词（AI ↔ Artificial Intelligence、GPU/HPC → AI Infrastructure 等，仍是整词匹配）；类型 Summit ≈ Conference、Expo ≈ Trade Show，已核实的名称里写着 Expo/Summit 也算；名称的年份可以在引用的别处。`resolveField`（多个已核实值不一致 → `conflict`）；分类：任一必需条件失败 → **excluded**；任一必需条件未知、核心字段冲突或有警告 → **verification**；否则 **strict**。`seriesKey` = 系列名 + 主办方 + 官网域名；`editionKey` = seriesKey + 起止日期（日期确认后才有）。区域匹配用 `lib/events/regions.ts`。
+界面默认显示 **All Results**（排除 Excluded，Strict 排在前），卡片上有各自的状态。
 6. **导入** `POST /api/discover-events/import` → `import_event_search` RPC（幂等、去重、可选生成任务）；或进审核队列 → `approve_discovery_item`。
 
 不变式（改代码时不得破坏）：绝不编造；Unknown ≠ No；prefer 规则只影响排序不排除；推断的受众不算已核实；不做汇率换算，不从 "$" 推断 USD；活动日期不能当截止日期；HTTP 200 不是证据；搜索本身从不写入组合，只有用户确认导入才写。
 
-测试：`tests/search-evaluation.test.ts`（17 项）覆盖以上规则；改评估逻辑必须补测试。
+测试：`tests/search-evaluation.test.ts`（17 项）和 `tests/search-discovery.test.ts`（拆分搜索、合并去重、州/省、线下、话题同义词、类型、自有网站、名称清理）覆盖以上规则；改评估逻辑必须补测试。
+
+实测（2026-12-08，同一条件「2027 北美+欧洲 AI/数据中心，线下」）：旧流程 Perplexity 一次搜索 2 个；新流程 60 个候选（找 49 秒、核验约 170 秒，超过 215 秒的部分由 cron 续跑），46 个有日期、43 个有城市。
 
 ---
 
@@ -587,6 +591,7 @@ export async function POST(request: NextRequest) {
 
 | PR | 内容 |
 |---|---|
+| — | Discover 改用 OpenAI 联网搜索（`search-discovery.ts`）：拆成最多 6 句搜索同时跑，候选 16 → 60，核验并发 2 → 6；官方归属、国家、线下、话题、类型的判定放宽（见第 9 节）；默认 All Results 标签 |
 | #46 | Discover 导入的活动自动进展会库（触发器 `events_link_library` → `link_event_to_library`：按搜索键、官网域名、系列名+主办方匹配；同一届已属于别的活动则不重复建）；活动页 Eventra Library 链接 / Add to Library |
 | #45 | `src/types/database.ts` 改为从生产库生成（`npm run db:types`），客户端暂未切到带类型的泛型 |
 | #44 | 公司资料改为每家公司一份共享（`company_intelligence.organization_id`）；线索评分改用公司资料，不再用内置的假资料；资料接口只写白名单字段 |

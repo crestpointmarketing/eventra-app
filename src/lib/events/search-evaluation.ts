@@ -46,6 +46,192 @@ export function hasPhrase(text: string, phrase: string) {
         ? a.includes(b)
         : ` ${a} `.includes(` ${b} `)
 }
+// Other ways pages name the topics offered in the search filters. Matching is
+// still whole-word on confirmed text, so "AI" never matches inside "chair".
+const TOPIC_TERMS: Record<string, string[]> = {
+    'artificial intelligence': ['artificial intelligence', 'AI'],
+    'machine learning': ['machine learning', 'ML', 'deep learning'],
+    'generative ai': [
+        'generative AI',
+        'GenAI',
+        'Gen AI',
+        'LLM',
+        'LLMs',
+        'large language models',
+    ],
+    'ai infrastructure': [
+        'AI infrastructure',
+        'AI infra',
+        'GPU',
+        'GPUs',
+        'HPC',
+        'high performance computing',
+        'supercomputing',
+        'accelerated computing',
+        'AI compute',
+        'AI data center',
+        'AI data centers',
+        'AI factories',
+    ],
+    'data center': [
+        'data center',
+        'data centers',
+        'data centre',
+        'data centres',
+        'datacenter',
+        'datacenters',
+        'datacentre',
+    ],
+    'cloud computing': ['cloud computing', 'cloud'],
+    'computer vision': ['computer vision', 'machine vision'],
+    'data analytics': [
+        'data analytics',
+        'analytics',
+        'big data',
+        'data science',
+    ],
+    robotics: ['robotics', 'robots', 'robot'],
+}
+export function mentionsTopic(text: string, topic: string) {
+    return (TOPIC_TERMS[normalized(topic)] ?? [topic]).some((t) =>
+        hasPhrase(text, t),
+    )
+}
+const EVENT_TYPE_GROUPS = [
+    ['conference', 'summit', 'congress', 'forum', 'symposium', 'convention'],
+    ['trade show', 'expo', 'exhibition', 'trade fair', 'tradeshow'],
+]
+/** Organizers call the same kind of event a summit or a conference, an expo or a trade show. */
+export function sameEventType(wanted: string, actual: string) {
+    const a = normalized(wanted),
+        b = normalized(actual)
+    return (
+        a === b || EVENT_TYPE_GROUPS.some((g) => g.includes(a) && g.includes(b))
+    )
+}
+/** Whether the event's own name calls it this kind of event. */
+export function nameSaysEventType(name: string, type: string) {
+    const wanted = normalized(type)
+    const group = EVENT_TYPE_GROUPS.find((g) => g.includes(wanted)) ?? [wanted]
+    return group.some(
+        (word) => hasPhrase(name, word) || hasPhrase(name, word + 's'),
+    )
+}
+function attendanceMatches(wanted: string, actual: string) {
+    const value = normalized(actual).replace(/ /g, '_')
+    // A hybrid event can be attended either way.
+    return value === wanted || value === 'hybrid'
+}
+const US_STATES: Record<string, string> = {
+    AL: 'Alabama',
+    AK: 'Alaska',
+    AZ: 'Arizona',
+    AR: 'Arkansas',
+    CA: 'California',
+    CO: 'Colorado',
+    CT: 'Connecticut',
+    DE: 'Delaware',
+    FL: 'Florida',
+    GA: 'Georgia',
+    HI: 'Hawaii',
+    ID: 'Idaho',
+    IL: 'Illinois',
+    IN: 'Indiana',
+    IA: 'Iowa',
+    KS: 'Kansas',
+    KY: 'Kentucky',
+    LA: 'Louisiana',
+    ME: 'Maine',
+    MD: 'Maryland',
+    MA: 'Massachusetts',
+    MI: 'Michigan',
+    MN: 'Minnesota',
+    MS: 'Mississippi',
+    MO: 'Missouri',
+    MT: 'Montana',
+    NE: 'Nebraska',
+    NV: 'Nevada',
+    NH: 'New Hampshire',
+    NJ: 'New Jersey',
+    NM: 'New Mexico',
+    NY: 'New York',
+    NC: 'North Carolina',
+    ND: 'North Dakota',
+    OH: 'Ohio',
+    OK: 'Oklahoma',
+    OR: 'Oregon',
+    PA: 'Pennsylvania',
+    RI: 'Rhode Island',
+    SC: 'South Carolina',
+    SD: 'South Dakota',
+    TN: 'Tennessee',
+    TX: 'Texas',
+    UT: 'Utah',
+    VT: 'Vermont',
+    VA: 'Virginia',
+    WA: 'Washington',
+    WV: 'West Virginia',
+    WI: 'Wisconsin',
+    WY: 'Wyoming',
+    DC: 'District of Columbia',
+}
+const CA_PROVINCES: Record<string, string> = {
+    AB: 'Alberta',
+    BC: 'British Columbia',
+    MB: 'Manitoba',
+    NB: 'New Brunswick',
+    NL: 'Newfoundland and Labrador',
+    NS: 'Nova Scotia',
+    ON: 'Ontario',
+    PE: 'Prince Edward Island',
+    QC: 'Quebec',
+    SK: 'Saskatchewan',
+}
+const COUNTRY_WORDS: Record<string, string[]> = {
+    'united states': ['United States', 'United States of America'],
+    'united kingdom': [
+        'United Kingdom',
+        'England',
+        'Scotland',
+        'Wales',
+        'Great Britain',
+    ],
+    canada: ['Canada'],
+}
+// Abbreviations count only in capitals: "US" names a country, "join us" does not.
+const COUNTRY_ABBREVIATIONS: Record<string, RegExp> = {
+    'united states': /(?:^|[^\w.])(?:USA|U\.S\.A\.|U\.S\.|US)(?![\w])/,
+    'united kingdom': /(?:^|[^\w.])(?:UK|U\.K\.)(?![\w])/,
+}
+/**
+ * Whether a quoted address names the country. A US state or Canadian province
+ * written after a city ("San Jose, CA", "Toronto, Ontario") names the country
+ * as surely as the country itself; a state code anywhere else does not.
+ */
+export function quoteNamesCountry(text: string, country: string) {
+    const quote = text.replace(/(?<=\p{L})['‘’ʻ](?=\p{L})/gu, '')
+    const name = countryName(country)
+    if (
+        (COUNTRY_WORDS[name] ?? [country, name]).some((w) =>
+            hasPhrase(quote, w),
+        ) ||
+        COUNTRY_ABBREVIATIONS[name]?.test(quote)
+    )
+        return true
+    const regions =
+        name === 'united states'
+            ? US_STATES
+            : name === 'canada'
+              ? CA_PROVINCES
+              : null
+    if (!regions) return false
+    return Object.entries(regions).some(([code, full]) =>
+        // "Tbilisi, Georgia" is a country, so a written-out Georgia does not count.
+        new RegExp(
+            `,\\s*(?:${code}${code === 'GA' ? '' : '|' + full})(?![\\w.]\\w)\\b`,
+        ).test(quote),
+    )
+}
 export function isDate(value: string | null): value is string {
     return (
         !!value &&
@@ -154,12 +340,9 @@ export function evaluateCandidate(
                   : 'failed',
         )
     }
-    for (const field of [
-        'name',
-        'start_date',
-        'end_date',
-        'attendance',
-    ] as const)
+    // Whether an event is online or in person is checked only when the search asks;
+    // organizers rarely write "in person" on their pages.
+    for (const field of ['name', 'start_date', 'end_date'] as const)
         add(
             `evidence:${field}`,
             `Confirmed ${field.replaceAll('_', ' ')}`,
@@ -233,26 +416,41 @@ export function evaluateCandidate(
     }
     compare('state', criteria.state, `State / province: ${criteria.state}`)
     compare('city', criteria.city, `City: ${criteria.city}`)
-    if (criteria.attendance !== 'any')
-        compare(
+    if (criteria.attendance !== 'any') {
+        const actual = resolved.attendance
+        add(
             'attendance',
-            criteria.attendance,
             `Attendance: ${criteria.attendance}`,
+            actual.status === 'verified'
+                ? attendanceMatches(criteria.attendance, actual.value ?? '')
+                    ? 'matched'
+                    : 'failed'
+                : // A confirmed venue city means people meet in person; it says nothing about an online option.
+                  criteria.attendance === 'in_person' &&
+                    actual.status !== 'conflict' &&
+                    resolved.city.status === 'verified'
+                  ? 'matched'
+                  : 'unknown',
         )
+    }
     compare('organizer', criteria.organizer, `Organizer: ${criteria.organizer}`)
     if (criteria.eventTypes.length)
         add(
             'eventTypes',
             'Selected event type',
-            resolved.event_type.status !== 'verified'
-                ? 'unknown'
-                : criteria.eventTypes.some(
-                        (t) =>
-                            normalized(t) ===
-                            normalized(resolved.event_type.value!),
+            resolved.event_type.status === 'verified'
+                ? criteria.eventTypes.some((t) =>
+                      sameEventType(t, resolved.event_type.value!),
+                  )
+                    ? 'matched'
+                    : 'failed'
+                : // A confirmed name that says what the event is ("… Expo", "… Summit") settles it.
+                  resolved.name.status === 'verified' &&
+                    criteria.eventTypes.some((t) =>
+                        nameSaysEventType(resolved.name.value ?? '', t),
                     )
                   ? 'matched'
-                  : 'failed',
+                  : 'unknown',
         )
     const searchable = ['name', 'description', 'organizer'] as const
     const text = searchable.map((f) => resolved[f].value ?? '').join(' ')
@@ -267,8 +465,8 @@ export function evaluateCandidate(
         if (!values.length) return
         const fn = (haystack: string) =>
             all
-                ? values.every((v) => hasPhrase(haystack, v))
-                : values.some((v) => hasPhrase(haystack, v))
+                ? values.every((v) => mentionsTopic(haystack, v))
+                : values.some((v) => mentionsTopic(haystack, v))
         add(
             key,
             `${key}: ${values.join(all ? ' AND ' : ' OR ')}`,
