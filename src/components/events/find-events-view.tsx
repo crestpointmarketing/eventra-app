@@ -34,7 +34,7 @@ const control =
     'min-w-0 rounded-lg border border-border bg-background px-3 py-2 text-sm'
 const initial = () => searchCriteriaSchema.parse({ mode: 'discover' })
 type Mode = 'discover' | 'specific'
-type Category = 'strict' | 'verification' | 'excluded' | 'saved'
+type Category = 'all' | 'strict' | 'verification' | 'excluded' | 'saved'
 interface PortfolioItem {
     id: string
     name: string
@@ -135,9 +135,9 @@ export function FindEventsView() {
     }
     const job = jobFor('discover')
     const specificJob = hiddenSpecific ? undefined : jobFor('specific')
+    // Every event that was not ruled out is listed together, confirmed ones first.
     const category: Category =
-        selectedCategory ??
-        (job?.counts.strict ? 'strict' : job?.counts.verification ? 'verification' : 'strict')
+        selectedCategory ?? (job?.counts.strict || job?.counts.verification ? 'all' : 'strict')
     const running = jobs.some((j) => j.status === 'queued' || j.status === 'running')
 
     const refresh = useCallback(async () => {
@@ -373,12 +373,14 @@ export function FindEventsView() {
         category === 'saved'
             ? saved.map((s) => ({ result: s.result, jobId: s.job_id }))
             : job
-              ? job.results.filter((r) => r.category === category).map((result) => ({ result, jobId: job.id }))
+              ? job.results
+                    .filter((r) => (category === 'all' ? r.category !== 'excluded' : r.category === category))
+                    .map((result) => ({ result, jobId: job.id }))
               : []
     const visible = entries.slice().sort(({ result: a }, { result: b }) => {
         if (sort === 'date') return (a.resolved.start_date.value || '9999').localeCompare(b.resolved.start_date.value || '9999')
         if (sort === 'name') return a.name.localeCompare(b.name)
-        return compareSearchPreferences(a, b)
+        return Number(b.category === 'strict') - Number(a.category === 'strict') || compareSearchPreferences(a, b)
     })
     const finishedJob = (jobId: string) => {
         const owner = jobs.find((j) => j.id === jobId)
@@ -651,6 +653,7 @@ export function FindEventsView() {
                                     <div className="flex flex-wrap gap-1 border-b border-border" role="tablist" aria-label="Result category">
                                         {(
                                             [
+                                                ['all', 'All Results'],
                                                 ['strict', 'Strict Matches'],
                                                 ['verification', 'Needs Verification'],
                                                 ['excluded', 'Excluded'],
@@ -667,7 +670,7 @@ export function FindEventsView() {
                                                     onClick={() => setCategory(key)}
                                                     className={`-mb-px border-b-2 px-3 py-3 text-sm ${category === key ? 'border-indigo-600 font-semibold text-foreground dark:border-indigo-400' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
                                                 >
-                                                    {label} ({key === 'saved' ? saved.length : job!.results.filter((r) => r.category === key).length})
+                                                    {label} ({key === 'saved' ? saved.length : job!.results.filter((r) => (key === 'all' ? r.category !== 'excluded' : r.category === key)).length})
                                                 </button>
                                             ))}
                                     </div>
@@ -713,7 +716,7 @@ export function FindEventsView() {
                                         <div className="space-y-3 rounded-xl border border-border p-6">
                                             <p>
                                                 {['queued', 'running'].includes(job.status) ? 'Still searching — no ' : 'No '}
-                                                {category === 'strict' ? 'strict matches' : category === 'verification' ? 'results awaiting verification' : 'excluded results'}{' '}
+                                                {category === 'all' ? 'matching events' : category === 'strict' ? 'strict matches' : category === 'verification' ? 'results awaiting verification' : 'excluded results'}{' '}
                                                 {['queued', 'running'].includes(job.status) ? 'confirmed yet.' : 'in this search.'}
                                             </p>
                                             {category === 'strict' && job.counts.verification > 0 && (

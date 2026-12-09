@@ -2,12 +2,13 @@ import { eventraDatabaseUrl } from '@/lib/supabase/project'
 import 'server-only'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { searchCriteriaSchema, type SearchJob } from './search-contract'
+import { verifyCandidate } from './search-research'
 import {
     buildSearchQueries,
     discoverCandidates,
-    verifyCandidate,
+    MAX_CANDIDATES,
     type CandidateSeed,
-} from './search-research'
+} from './search-discovery'
 import { deduplicateResults, evaluateCandidate } from './search-evaluation'
 
 export function searchEnvironment() {
@@ -59,7 +60,7 @@ export async function runSearchWorker(
             })
         if (!job.candidates.length && !job.results.length) {
             await checkpoint({ stage: 'Finding candidate events' })
-            const candidates = await discoverCandidates(job.queries[0])
+            const candidates = await discoverCandidates(job.queries, criteria)
             if (
                 criteria.pageUrl &&
                 !candidates.some((c) => c.url === criteria.pageUrl)
@@ -75,17 +76,19 @@ export async function runSearchWorker(
                 candidates,
                 counts: { ...job.counts, candidates: candidates.length },
                 warnings:
-                    candidates.length >= 16
+                    candidates.length >= MAX_CANDIDATES
                         ? [
-                              'Candidate processing limit reached. Narrow your criteria to explore further.',
+                              `Showing the first ${MAX_CANDIDATES} events found. Narrow your criteria to see others.`,
                           ]
                         : [],
             })
         }
         const done = new Set(job.results.map((r) => r.id))
-        for (let i = 0; i < job.candidates.length; i += 2) {
+        // Each candidate's pages are fetched and read in parallel with five others.
+        const BATCH = 6
+        for (let i = 0; i < job.candidates.length; i += BATCH) {
             const batch = job.candidates
-                .slice(i, i + 2)
+                .slice(i, i + BATCH)
                 .filter((c) => !done.has(c.id))
             if (!batch.length) continue
             if (Date.now() - started > 215000) {
