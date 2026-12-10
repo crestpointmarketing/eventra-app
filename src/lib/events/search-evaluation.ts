@@ -366,26 +366,43 @@ export function evaluateCandidate(
     const confirmedDates =
         validDates && start.status === 'verified' && end.status === 'verified'
     if (!validDates) add('dates', 'Valid edition dates', 'unknown')
+    // "Oracle AI World 2027" whose site still shows the 2026 dates: those dates
+    // belong to the previous edition, so they say nothing about this one.
+    const editionYear = Math.max(
+        0,
+        ...[candidate.name, resolved.name.value ?? '']
+            .flatMap((n) => n.match(/\b20\d{2}\b/g) ?? [])
+            .map(Number),
+    )
+    const previousEditionDates =
+        editionYear > 0 &&
+        [start.value, end.value].some(
+            (d) => isDate(d) && Number(d.slice(0, 4)) < editionYear,
+        )
     if (!criteria.includePast)
         add(
             'upcoming',
             'Event has not ended',
-            isDate(end.value) && end.value < today
-                ? 'failed'
-                : confirmedDates
-                  ? 'matched'
-                  : 'unknown',
+            previousEditionDates
+                ? 'unknown'
+                : isDate(end.value) && end.value < today
+                  ? 'failed'
+                  : confirmedDates
+                    ? 'matched'
+                    : 'unknown',
         )
     if (criteria.startDate || criteria.endDate)
         add(
             'dateRange',
             'Event overlaps requested dates',
-            confirmedDates
-                ? (!criteria.startDate || end.value! >= criteria.startDate) &&
-                  (!criteria.endDate || start.value! <= criteria.endDate)
-                    ? 'matched'
-                    : 'failed'
-                : 'unknown',
+            previousEditionDates
+                ? 'unknown'
+                : confirmedDates
+                  ? (!criteria.startDate || end.value! >= criteria.startDate) &&
+                    (!criteria.endDate || start.value! <= criteria.endDate)
+                      ? 'matched'
+                      : 'failed'
+                  : 'unknown',
         )
     compare(
         'country',
