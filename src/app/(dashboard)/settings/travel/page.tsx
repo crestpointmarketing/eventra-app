@@ -91,7 +91,7 @@ function People({ members, payerId, organizationId }: { members: OrgMember[]; pa
                                 <td className="py-2">
                                     <select aria-label={`Supervisor for ${m.name}`} className={SELECT} value={m.supervisor_user_id ?? ''}
                                         disabled={supervisor.isPending} onChange={(e) => supervisor.mutate({ userId: m.user_id, supervisorId: e.target.value || null })}>
-                                        <option value="">None (an administrator approves)</option>
+                                        <option value="">Not set (cannot submit trips)</option>
                                         {members.filter((o) => o.user_id !== m.user_id).map((o) => <option key={o.user_id} value={o.user_id}>{o.name}</option>)}
                                     </select>
                                 </td>
@@ -100,6 +100,11 @@ function People({ members, payerId, organizationId }: { members: OrgMember[]; pa
                     </tbody>
                 </table>
             </div>
+            {members.some((m) => !m.supervisor_user_id) && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                    {members.filter((m) => !m.supervisor_user_id).length} of {members.length} people have no supervisor yet and cannot submit trip requests until one is set.
+                </p>
+            )}
         </section>
     )
 }
