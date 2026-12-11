@@ -49,10 +49,10 @@ Discover（AI 搜索 + 官网证据核验）
 | 侧栏菜单 | 路由 | 主要文件 | 说明 |
 |---|---|---|---|
 | Discover | `/discover?view=discover` | `components/events/find-events-view.tsx` | AI 活动搜索；两种模式：Discover events / Find a specific event |
-| My Events | `/discover?view=portfolio`（默认） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
+| （My Events 的 Portfolio 标签） | `/discover?view=portfolio`（`/discover` 的默认视图） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
 | Eventra Library | `/library`、`/library/[id]`（旧地址 `/atlas` 永久跳转） | `app/(dashboard)/library/*`、`components/atlas/*` | 展会库：每届展会的全部信息、上传资料解析、官网抓取、公司参与与费用（见 8.4） |
 | Trips | `/trips`、`/trips/new`、`/trips/[id]`、`/settings/travel` | `app/(dashboard)/trips/*`、`components/trips/*` | 出差申请：员工规划门票/机票/酒店/其他费用 → 主管审批 → 付款负责人办理（见 8.5） |
-| My Events（按展会） | `/my-events`、`/my-events/[id]` | `app/(dashboard)/my-events/*`、`components/my-events/*`、`lib/my-events/history.ts` | 公司与每个展会的历年档案：是否参加、费用、谁参加、住宿、复盘（见 8.6）；Portfolio 标签栏有入口「History by event」 |
+| My Events | `/my-events`、`/my-events/[id]` | `app/(dashboard)/my-events/*`、`components/my-events/*`、`lib/my-events/history.ts` | 公司与每个展会的历年档案：是否参加、费用、谁参加、住宿、复盘（见 8.6）。**侧栏 My Events 打开的就是这里**；页内标签可切到 Portfolio，Portfolio 标签栏的「History by event」可切回 |
 | Review | `/discover?view=review` | `components/events/review-queue-view.tsx` | 搜索结果审核队列（批准/拒绝） |
 | Overview | `/dashboard` | `app/(dashboard)/dashboard/page.tsx` | 周/月/年日历（.ics 导出）、统计卡 |
 | Leads | `/leads`、`/leads/[id]` | `app/(dashboard)/leads/...` | 线索列表、详情、AI、邮件 |
