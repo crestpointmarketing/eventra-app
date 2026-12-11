@@ -17,7 +17,7 @@ async function database() {
         CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
         CREATE SCHEMA auth; CREATE SCHEMA storage; CREATE SCHEMA extensions;
         CREATE FUNCTION extensions.uuid_generate_v4() RETURNS uuid LANGUAGE sql AS 'SELECT gen_random_uuid()';
-        CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,raw_user_meta_data jsonb DEFAULT '{}');
+        CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,raw_user_meta_data jsonb DEFAULT '{}',email_confirmed_at timestamptz DEFAULT now());
         CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
         CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$SELECT current_user::text$$;
         CREATE FUNCTION auth.email() RETURNS text LANGUAGE sql STABLE AS $$SELECT current_setting('request.jwt.claim.email',true)$$;
@@ -746,5 +746,79 @@ test('the demo history script fills only empty participations, is marked and can
         assert.equal((await db.query('SELECT * FROM public.attendee_stays')).rows.length, 0)
         assert.equal((await db.query('SELECT * FROM public.participation_reviews')).rows.length, 0)
         assert.deepEqual((await db.query<{ item: string }>('SELECT item FROM public.participation_costs')).rows.map((r) => r.item), ['Booth'])
+    } finally { await db.close() }
+})
+
+test('administrators add, promote and remove members of their own company only', async () => {
+    const db = await database()
+    const admin = '10000000-0000-4000-8000-00000000000a'
+    const newcomer = '10000000-0000-4000-8000-00000000000b'
+    const unconfirmed = '10000000-0000-4000-8000-00000000000c'
+    const stranger = '10000000-0000-4000-8000-00000000000d'
+    const otherOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000fc'
+    const pilotOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c000001'
+    const members = async () => (await db.query<{ user_id: string; role: string; supervisor_user_id: string | null }>('SELECT user_id, role, supervisor_user_id FROM public.list_org_members()')).rows
+    try {
+        await db.exec(`RESET ROLE;
+            INSERT INTO auth.users(id,email) VALUES('${admin}','admin3@example.test'),('${newcomer}','New.Person@Example.test'),('${stranger}','stranger3@example.test');
+            INSERT INTO auth.users(id,email,email_confirmed_at) VALUES('${unconfirmed}','unconfirmed@example.test',NULL);
+            INSERT INTO public.organizations(id,name) VALUES('${otherOrg}','Other Co');
+            INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES('${admin}','admin','${pilotOrg}'),('${stranger}','admin','${otherOrg}');`)
+
+        // Members cannot manage members, and nobody can write the table directly.
+        await asUser(db, colleague)
+        await assert.rejects(db.query("SELECT public.add_org_member('new.person@example.test')"), /Only an administrator/)
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'admin')", [colleague]), /Only an administrator/)
+        await assert.rejects(db.query('SELECT public.remove_org_member($1)', [owner]), /Only an administrator/)
+        await asUser(db, admin)
+        await assert.rejects(db.query("INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES($1,'admin',$2)", [newcomer, pilotOrg]), /permission denied/)
+        await assert.rejects(db.query("UPDATE public.eventra_members SET role='member'"), /permission denied/)
+
+        // Adding needs a real, confirmed account that is not in use elsewhere.
+        await assert.rejects(db.query("SELECT public.add_org_member('nobody@example.test')"), /sign up first/)
+        await assert.rejects(db.query("SELECT public.add_org_member('not an email')"), /full email address/)
+        await assert.rejects(db.query("SELECT public.add_org_member('unconfirmed@example.test')"), /not confirmed its email/)
+        await assert.rejects(db.query("SELECT public.add_org_member('stranger3@example.test')"), /already in use/)
+        await assert.rejects(db.query("SELECT public.add_org_member('owner@example.test')"), /already a member/)
+        await assert.rejects(db.query("SELECT public.add_org_member('new.person@example.test','owner')"), /member or admin/)
+        await assert.rejects(db.query("SELECT public.add_org_member('new.person@example.test','member',$1)", [stranger]), /same company/)
+        // Email case and spaces do not matter; the supervisor is set in the same step.
+        assert.equal((await db.query<{ id: string }>("SELECT public.add_org_member('  NEW.person@example.TEST ','member',$1) AS id", [owner])).rows[0].id, newcomer)
+        assert.deepEqual((await members()).find((m) => m.user_id === newcomer), { user_id: newcomer, role: 'member', supervisor_user_id: owner })
+        await asUser(db, newcomer)
+        assert.equal((await db.query<{ ok: boolean }>('SELECT public.is_eventra_member() AS ok')).rows[0].ok, true)
+        assert.equal((await db.query<{ org: string }>('SELECT public.current_org_id() AS org')).rows[0].org, pilotOrg)
+
+        // Roles: only in the same company, and never down to zero administrators.
+        await asUser(db, admin)
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'member')", [stranger]), /Member not found/)
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'member')", [admin]), /at least one administrator/)
+        await db.query("SELECT public.set_org_member_role($1,'admin')", [newcomer])
+        await db.query("SELECT public.set_org_member_role($1,'member')", [admin])
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'admin')", [admin]), /Only an administrator/)
+        await asUser(db, newcomer)
+        await db.query("SELECT public.set_org_member_role($1,'admin')", [admin])
+
+        // Removing: not yourself, not another company; the payer and supervisor links are cleared.
+        await db.query('UPDATE public.organizations SET payer_user_id=$1', [owner])
+        await assert.rejects(db.query('SELECT public.remove_org_member($1)', [newcomer]), /cannot remove yourself/)
+        await assert.rejects(db.query('SELECT public.remove_org_member($1)', [stranger]), /Member not found/)
+        await db.query('SELECT public.remove_org_member($1)', [owner])
+        assert.equal((await members()).some((m) => m.user_id === owner), false)
+        assert.equal((await members()).find((m) => m.user_id === newcomer)?.supervisor_user_id, null)
+        assert.equal((await db.query<{ payer_user_id: string | null }>('SELECT payer_user_id FROM public.organizations')).rows[0].payer_user_id, null)
+        // The removed person loses access; what they created stays.
+        await asUser(db, owner)
+        assert.equal((await db.query<{ ok: boolean }>('SELECT public.is_eventra_member() AS ok')).rows[0].ok, false)
+        assert.equal((await db.query('SELECT * FROM public.events')).rows.length, 0)
+        await asUser(db, admin)
+        assert.equal((await db.query('SELECT * FROM public.events WHERE id=$1', [event])).rows.length, 1)
+        // They can be added back, without their old settings.
+        await db.query("SELECT public.add_org_member('owner@example.test')")
+        assert.deepEqual((await members()).find((m) => m.user_id === owner), { user_id: owner, role: 'member', supervisor_user_id: null })
+
+        // The other company is untouched throughout.
+        await asUser(db, stranger)
+        assert.deepEqual(await members(), [{ user_id: stranger, role: 'admin', supervisor_user_id: null }])
     } finally { await db.close() }
 })
