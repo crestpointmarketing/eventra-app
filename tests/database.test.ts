@@ -623,3 +623,128 @@ test('events created from Discover land in the library, linked once, without dup
         await assert.rejects(db.query('SELECT public.link_event_to_library($1)', [manual]), /Membership required/)
     } finally { await db.close() }
 })
+
+test('participation history: attendees, stays and reviews belong to the company', async () => {
+    const db = await database()
+    const admin = '10000000-0000-4000-8000-000000000008'
+    const stranger = '10000000-0000-4000-8000-000000000009'
+    const otherOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000fd'
+    const pilotOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c000001'
+    try {
+        await db.exec(`RESET ROLE;
+            INSERT INTO auth.users(id,email) VALUES('${admin}','admin2@example.test'),('${stranger}','stranger2@example.test');
+            INSERT INTO public.organizations(id,name) VALUES('${otherOrg}','Other Co');
+            INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES('${admin}','admin','${pilotOrg}'),('${stranger}','admin','${otherOrg}');`)
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year) VALUES($1,'Ai4 2026',2026) RETURNING id", [series])).rows[0].id
+        const participation = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,'exhibitor','Owner') RETURNING id", [edition])).rows[0].id
+
+        // The company and the author come from the session, not from the request.
+        const person = (await db.query<{ id: string; organization_id: string; created_by: string; status: string; is_demo: boolean }>(
+            "INSERT INTO public.participation_attendees(participation_id,name,role,organization_id,created_by) VALUES($1,'Pat Former','booth_staff',$2,$3) RETURNING id, organization_id, created_by, status, is_demo",
+            [participation, otherOrg, colleague])).rows[0]
+        assert.deepEqual([person.organization_id, person.created_by, person.status, person.is_demo], [pilotOrg, owner, 'planned', false])
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,' pat former ')", [participation]), /duplicate key/)
+        // A linked account must be a member of the same company; a name alone is always allowed.
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id) VALUES($1,'Stranger',$2)", [participation, stranger]), /member of this company/)
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id) VALUES($1,'Outsider',$2)", [participation, outsider]), /member of this company/)
+        await db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id,role) VALUES($1,'Colleague',$2,'owner')", [participation, colleague])
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id) VALUES($1,'Colleague again',$2)", [participation, colleague]), /duplicate key/)
+
+        // Lodging: unknown amounts stay NULL; dates must be in order.
+        await asUser(db, colleague)
+        const stay = (await db.query<{ id: string; organization_id: string; total_minor: string | null; currency: string }>(
+            "INSERT INTO public.attendee_stays(attendee_id,hotel_name,check_in,check_out,organization_id) VALUES($1,'Venetian','2026-08-10','2026-08-13',$2) RETURNING id, organization_id, total_minor, currency",
+            [person.id, otherOrg])).rows[0]
+        assert.deepEqual([stay.organization_id, stay.total_minor, stay.currency], [pilotOrg, null, 'USD'])
+        await assert.rejects(db.query("INSERT INTO public.attendee_stays(attendee_id,hotel_name,check_in,check_out) VALUES($1,'Venetian','2026-08-13','2026-08-13')", [person.id]), /check constraint/)
+        await assert.rejects(db.query("INSERT INTO public.attendee_stays(attendee_id,hotel_name,total_minor) VALUES($1,'Venetian',-1)", [person.id]), /check constraint/)
+        await db.query('UPDATE public.attendee_stays SET nightly_rate_minor=18900, total_minor=56700 WHERE id=$1', [stay.id])
+
+        // One review per participation; the last editor is recorded.
+        await db.query("INSERT INTO public.participation_reviews(participation_id,rating,go_again,leads_captured,summary) VALUES($1,4,'yes',37,'Good booth traffic')", [participation])
+        await assert.rejects(db.query("INSERT INTO public.participation_reviews(participation_id,rating) VALUES($1,5)", [participation]), /duplicate key/)
+        await assert.rejects(db.query("UPDATE public.participation_reviews SET rating=6"), /check constraint/)
+        await asUser(db, owner)
+        await db.query("UPDATE public.participation_reviews SET to_improve='Book the hotel earlier'")
+        assert.deepEqual((await db.query<{ created_by: string; updated_by: string }>('SELECT created_by, updated_by FROM public.participation_reviews')).rows[0], { created_by: colleague, updated_by: owner })
+
+        // A row cannot be moved to another participation or company.
+        await db.query('UPDATE public.participation_attendees SET organization_id=$1, status=$2 WHERE id=$3', [otherOrg, 'attended', person.id])
+        assert.deepEqual((await db.query<{ organization_id: string; status: string }>('SELECT organization_id, status FROM public.participation_attendees WHERE id=$1', [person.id])).rows[0], { organization_id: pilotOrg, status: 'attended' })
+
+        // Another company and people outside any company see nothing and cannot attach to these rows.
+        await asUser(db, stranger)
+        for (const table of ['participation_attendees', 'attendee_stays', 'participation_reviews'])
+            assert.equal((await db.query(`SELECT * FROM public.${table}`)).rows.length, 0)
+        await assert.rejects(db.query("INSERT INTO public.attendee_stays(attendee_id,hotel_name) VALUES($1,'Other hotel')", [person.id]), /row-level security/)
+        assert.equal((await db.query("UPDATE public.participation_attendees SET name='x'")).affectedRows, 0)
+        // Each company keeps its own review of the same participation.
+        await db.query("INSERT INTO public.participation_reviews(participation_id,rating) VALUES($1,2)", [participation])
+        await asUser(db, outsider)
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,'Nobody')", [participation]), /Membership required/)
+        assert.equal((await db.query('SELECT * FROM public.participation_attendees')).rows.length, 0)
+
+        // Removing: the person who added the row or a company administrator.
+        await asUser(db, colleague)
+        assert.equal((await db.query('DELETE FROM public.participation_attendees WHERE id=$1', [person.id])).affectedRows, 0)
+        await asUser(db, admin)
+        assert.equal((await db.query('SELECT * FROM public.participation_reviews')).rows.length, 1)
+        assert.equal((await db.query('DELETE FROM public.participation_attendees WHERE id=$1', [person.id])).affectedRows, 1)
+        assert.equal((await db.query('SELECT * FROM public.attendee_stays')).rows.length, 0)
+
+        // Without a session the company must be given; demo rows are marked and removable in one statement.
+        await db.exec("RESET ROLE; SELECT set_config('request.jwt.claim.sub','',false)")
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,'No company')", [participation]), /null value/)
+        await db.query("INSERT INTO public.participation_attendees(organization_id,participation_id,name,is_demo) VALUES($1,$2,'Alex Demo',true)", [pilotOrg, participation])
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount,is_demo) VALUES($1,'Demo booth',2500,true)", [participation])
+        assert.equal((await db.query('DELETE FROM public.participation_attendees WHERE is_demo')).affectedRows, 1)
+        assert.equal((await db.query('DELETE FROM public.participation_costs WHERE is_demo')).affectedRows, 1)
+        assert.equal((await db.query('SELECT * FROM public.participation_attendees')).rows.length, 1)
+    } finally { await db.close() }
+})
+
+test('the demo history script fills only empty participations, is marked and can be removed', async () => {
+    const db = await database()
+    const script = readFileSync('supabase/demo/participation_history_demo.sql', 'utf8')
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = async (year: number, start: string | null, end: string | null, type: string) => {
+            const id = (await db.query<{ id: string }>('INSERT INTO public.event_editions(series_id,name,year,start_date,end_date) VALUES($1,$2,$3,$4,$5) RETURNING id', [series, `Ai4 ${year}`, year, start, end])).rows[0].id
+            return (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,$2,'Owner') RETURNING id", [id, type])).rows[0].id
+        }
+        const past = await edition(2024, '2024-08-12', '2024-08-14', 'exhibitor')
+        const future = await edition(2099, '2099-08-10', '2099-08-12', 'sponsor')
+        const undated = await edition(2025, null, null, 'attendee')
+        const watching = await edition(2026, '2026-08-10', '2026-08-12', 'watching')
+        // Real rows that must be left alone.
+        await db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,'Real Person')", [future])
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount) VALUES($1,'Booth',14000)", [past])
+
+        await db.exec("RESET ROLE; SELECT set_config('request.jwt.claim.sub','',false)")
+        await db.exec(script)
+        await db.exec(script)
+        const people = (await db.query<{ participation_id: string; name: string; is_demo: boolean; status: string }>('SELECT participation_id, name, is_demo, status FROM public.participation_attendees')).rows
+        assert.equal(people.filter((p) => p.participation_id === watching).length, 0)
+        assert.deepEqual(people.filter((p) => p.participation_id === future).map((p) => p.name), ['Real Person'])
+        assert.ok(people.filter((p) => p.participation_id === past).length >= 1)
+        assert.ok(people.filter((p) => p.is_demo).every((p) => p.name.endsWith('(demo)')))
+        assert.ok(people.filter((p) => p.participation_id === past).every((p) => p.status === 'attended'))
+        const stays = (await db.query<{ participation_id: string; check_in: string | null; nights: number | null; nightly_rate_minor: string; total_minor: string | null }>(
+            "SELECT a.participation_id, s.check_in::text, s.check_out - s.check_in AS nights, s.nightly_rate_minor, s.total_minor FROM public.attendee_stays s JOIN public.participation_attendees a ON a.id = s.attendee_id")).rows
+        const pastStay = stays.find((s) => s.participation_id === past)!
+        assert.deepEqual([pastStay.check_in, pastStay.nights, Number(pastStay.total_minor)], ['2024-08-11', 4, Number(pastStay.nightly_rate_minor) * 4])
+        // No dates, no total: unknown stays unknown.
+        assert.equal(stays.find((s) => s.participation_id === undated)!.total_minor, null)
+        assert.deepEqual((await db.query<{ participation_id: string }>('SELECT participation_id FROM public.participation_reviews ORDER BY 1')).rows.map((r) => r.participation_id).sort(), [past, undated].sort())
+        assert.equal((await db.query('SELECT * FROM public.participation_costs WHERE is_demo AND participation_id=$1', [past])).rows.length, 0)
+
+        await db.exec('DELETE FROM public.participation_attendees WHERE is_demo; DELETE FROM public.participation_reviews WHERE is_demo; DELETE FROM public.participation_costs WHERE is_demo;')
+        assert.deepEqual((await db.query<{ name: string }>('SELECT name FROM public.participation_attendees')).rows.map((r) => r.name), ['Real Person'])
+        assert.equal((await db.query('SELECT * FROM public.attendee_stays')).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.participation_reviews')).rows.length, 0)
+        assert.deepEqual((await db.query<{ item: string }>('SELECT item FROM public.participation_costs')).rows.map((r) => r.item), ['Booth'])
+    } finally { await db.close() }
+})

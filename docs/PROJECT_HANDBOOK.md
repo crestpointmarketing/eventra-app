@@ -270,6 +270,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 | `edition_facts`、`edition_changes` | 每个字段值的出处与原文引用；检测到的变更与审核状态 |
 | `company_participations`、`participation_costs` | 公司与某一届的关系（watching/exhibitor/sponsor/attendee/speaker/declined/withdrawn/not_pursued，阶段 initial→completed），可选关联 `events`；费用明细 |
 | `company_watchlist` | 竞品 / 目标客户 / 伙伴标注 |
+| `participation_attendees`、`attendee_stays`、`participation_reviews` | 公司历年档案（迁移 `20261211010000`）：每届谁参加（可关联成员，也可只写名字）、每人的住宿（金额按「分」，未知为 NULL）、会后复盘（评分、明年是否再去、线索数）。**按公司隔离**：`organization_id` 由触发器从会话取，不信请求里的值；添加人或本公司管理员可删 |
 | 视图 `atlas_missing_required` | 每届仍缺的“必有”字段（必有字段在表里允许为空，以便先存半成品） |
 
 权限：成员可读写，只有管理员能删除，worker 用 service role。
@@ -408,6 +409,11 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 - 有的官网拒绝机器请求（如 amia.org 返回 403）。不要伪装浏览器；这类展会靠上传资料。官网上的 PDF 招展书目前不自动下载。
 - 种子数据：2026-12-07 从 Eventra 107 条活动（`legacy_event_id` 关联，DIW 两条合并为一届）和 OneSource_2026_Events_Tracker 导入。导入脚本含联系人邮箱等内部信息，**不在仓库里**。
 - Eventra 里标为参展/赞助但追踪表没有记录的 13 场，参与记录是 `watching` 并在决策备注里写明「待确认」。
+
+**展会库与 My Events 的分工（2026-12-11 定）**
+- 展会库只放展会本身历年的客观信息，不绑定任何公司；My Events 是公司层：历年是否参加、费用、住宿、谁参加、复盘。页面尚未按此改完（展会库详情页右侧仍有公司参与面板）。
+- `company_participations` / `participation_costs` 还没有 `organization_id`（`edition_id` 全局唯一），第二家公司接入前要改。
+- demo 数据：`supabase/demo/participation_history_demo.sql` 手工执行，只填还没有记录的参与，全部 `is_demo = true`、名字以 `(demo)` 结尾；文件头有清除语句。界面显示这些行时必须标出 Demo。
 
 **常见改动**
 - 加一个展会字段：迁移加列 → `types.ts` / `api/atlas.ts` 读取 → 详情页显示 → 若要抽取，在 `extraction.ts` 的 `FACT_VALUES` 与 `EXTRACTION_JSON_SCHEMA` 同时加，并决定是否进 `merge.ts` 的 `REVIEWED`；`apply_atlas_document` 与 `review_atlas_change` 的字段白名单也要加。
