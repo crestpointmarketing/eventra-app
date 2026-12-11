@@ -7,6 +7,9 @@ import { Library, MapPin, Search, X } from 'lucide-react'
 import { useAtlasList } from '@/hooks/useAtlas'
 import { useDebounce } from '@/hooks/useDebounce'
 import { MissingBadge, ParticipationBadge, ReviewBadge } from '@/components/atlas/atlas-badges'
+import { ExportMenu, RowCheckbox, SelectionBar, type ExportFormat } from '@/components/export-menu'
+import { libraryMarkdown, librarySheets } from '@/lib/atlas/export'
+import { downloadText, downloadWorkbook } from '@/lib/export-file'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -65,14 +68,15 @@ function DateBlock({ row }: { row: AtlasListRow }) {
     )
 }
 
-function AtlasRow({ row }: { row: AtlasListRow }) {
+function AtlasRow({ row, selected, onSelect }: { row: AtlasListRow; selected: boolean; onSelect: (checked: boolean) => void }) {
     const totals = row.participation ? costTotals(row.participation.costs) : []
     const tookPart = row.participation && TOOK_PART.includes(row.participation.participation_type)
     return (
-        <li>
+        <li className="flex gap-3">
+            <RowCheckbox checked={selected} onChange={onSelect} label={`Select ${row.name}`} />
             <Link
                 href={`/library/${row.id}`}
-                className="flex gap-4 rounded-2xl border border-border bg-card p-4 transition-colors hover:border-indigo-300 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:border-indigo-700"
+                className="flex min-w-0 flex-1 gap-4 rounded-2xl border border-border bg-card p-4 transition-colors hover:border-indigo-300 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:border-indigo-700"
             >
                 <DateBlock row={row} />
                 <div className="min-w-0 flex-1 space-y-1.5">
@@ -112,6 +116,7 @@ export default function AtlasPage() {
     const debouncedQuery = useDebounce(query, 250)
     const { data, isLoading, isError, refetch, isFetching } = useAtlasList()
     const today = localDateKey()
+    const [picked, setPicked] = useState<Set<string>>(new Set())
 
     const setFilters = (next: Partial<AtlasFilterState>) => {
         const params = filtersToParams({ ...filters, ...next }).toString()
@@ -131,6 +136,16 @@ export default function AtlasPage() {
         needsInfo: rows.filter((r) => r.missing.length).length,
         toReview: rows.filter((r) => r.toReview).length,
     }), [rows])
+    // Only rows still on screen count as selected: a filter never exports something hidden.
+    const chosen = visible.filter((r) => picked.has(r.id))
+    const exporting = chosen.length ? chosen : visible
+    const what = chosen.length ? `${chosen.length} selected ${chosen.length === 1 ? 'edition' : 'editions'}` : `all ${visible.length} ${visible.length === 1 ? 'edition' : 'editions'} shown`
+    const toggle = (id: string, on: boolean) => setPicked((prev) => { const next = new Set(prev); if (on) next.add(id); else next.delete(id); return next })
+    const exportLibrary = async (format: ExportFormat) => {
+        const name = `eventra-library-${today}`
+        if (format === 'xlsx') await downloadWorkbook(librarySheets(exporting), `${name}.xlsx`)
+        else downloadText(libraryMarkdown(exporting, today), `${name}.md`)
+    }
     const filtered = filters.q || filters.category !== 'all' || filters.participation !== 'all' || filters.year !== 'all' || filters.needsInfo || filters.toReview
 
     return (
@@ -143,6 +158,7 @@ export default function AtlasPage() {
                         {data && <> {rows.length} editions of {summary.series} events · we took part in {summary.tookPart} · {summary.needsInfo} still missing required details.</>}
                     </p>
                 </div>
+                <ExportMenu what={what} count={exporting.length} onExport={exportLibrary} />
             </header>
 
             <div className="space-y-3 rounded-2xl border border-border bg-card p-4">
@@ -224,9 +240,12 @@ export default function AtlasPage() {
                 </div>
             )}
             {data && visible.length > 0 && (
-                <ul className="space-y-3">
-                    {visible.map((row) => <AtlasRow key={row.id} row={row} />)}
-                </ul>
+                <>
+                    <SelectionBar selected={chosen.length} shown={visible.length} onAll={() => setPicked(new Set(visible.map((r) => r.id)))} onClear={() => setPicked(new Set())} />
+                    <ul className="space-y-3">
+                        {visible.map((row) => <AtlasRow key={row.id} row={row} selected={picked.has(row.id)} onSelect={(on) => toggle(row.id, on)} />)}
+                    </ul>
+                </>
             )}
         </div>
     )

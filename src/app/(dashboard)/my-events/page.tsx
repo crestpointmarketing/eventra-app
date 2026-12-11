@@ -6,11 +6,14 @@ import { CalendarRange, Search } from 'lucide-react'
 import { useHistoryList } from '@/hooks/useMyEvents'
 import { ParticipationBadge } from '@/components/atlas/atlas-badges'
 import { DemoBadge, Rating } from '@/components/my-events/edition-history'
+import { ExportMenu, RowCheckbox, SelectionBar, type ExportFormat } from '@/components/export-menu'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { localDateKey } from '@/lib/date-only'
 import { editionDateLabel, editionLocationLabel } from '@/lib/atlas/types'
 import { moneyLabel, seriesSummary, type HistorySeries, type SeriesSummary } from '@/lib/my-events/history'
+import { hasDemo, historyMarkdown, historySheets } from '@/lib/my-events/export'
+import { downloadText, downloadWorkbook } from '@/lib/export-file'
 
 type Scope = 'took_part' | 'tracked'
 const SCOPES: { value: Scope; label: string }[] = [
@@ -18,13 +21,14 @@ const SCOPES: { value: Scope; label: string }[] = [
     { value: 'tracked', label: 'Everything we track' },
 ]
 
-function Row({ series, summary }: { series: HistorySeries; summary: SeriesSummary }) {
+function Row({ series, summary, selected, onSelect }: { series: HistorySeries; summary: SeriesSummary; selected: boolean; onSelect: (checked: boolean) => void }) {
     const total = moneyLabel(summary.total)
     return (
-        <li>
+        <li className="flex gap-3">
+            <RowCheckbox checked={selected} onChange={onSelect} label={`Select ${series.name}`} />
             <Link
                 href={`/my-events/${series.id}`}
-                className="block rounded-2xl border border-border bg-card p-4 transition-colors hover:border-indigo-300 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:border-indigo-700"
+                className="block min-w-0 flex-1 rounded-2xl border border-border bg-card p-4 transition-colors hover:border-indigo-300 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:border-indigo-700"
             >
                 <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
                     <div className="min-w-0 space-y-1">
@@ -59,9 +63,16 @@ export default function MyEventsHistoryPage() {
     const { data, isLoading, isError, refetch, isFetching } = useHistoryList()
     const [query, setQuery] = useState('')
     const [scope, setScope] = useState<Scope>('took_part')
+    const [year, setYear] = useState('all')
+    const [picked, setPicked] = useState<Set<string>>(new Set())
     const today = localDateKey()
 
-    const rows = useMemo(() => (data ?? []).map((series) => ({ series, summary: seriesSummary(series, today) })), [data, today])
+    // A year filter narrows each event to that year, so the list, its totals and the export all agree.
+    const rows = useMemo(() => (data ?? [])
+        .map((series) => (year === 'all' ? series : { ...series, editions: series.editions.filter((e) => String(e.year) === year) }))
+        .filter((series) => series.editions.length > 0)
+        .map((series) => ({ series, summary: seriesSummary(series, today) })), [data, today, year])
+    const years = useMemo(() => [...new Set((data ?? []).flatMap((s) => s.editions.filter((e) => e.participation).map((e) => e.year)))].sort((a, b) => b - a), [data])
     const visible = useMemo(() => {
         const q = query.trim().toLowerCase()
         return rows
@@ -76,6 +87,16 @@ export default function MyEventsHistoryPage() {
     }, [rows, query, scope])
     const tookPart = rows.filter((r) => r.summary.years.length > 0).length
     const anyDemo = visible.some((r) => r.summary.hasDemo)
+    // Only rows still on screen count as selected: a filter never exports something hidden.
+    const chosen = visible.filter((r) => picked.has(r.series.id))
+    const exporting = (chosen.length ? chosen : visible).map((r) => r.series)
+    const what = chosen.length ? `${chosen.length} selected ${chosen.length === 1 ? 'event' : 'events'}` : `all ${visible.length} ${visible.length === 1 ? 'event' : 'events'} shown`
+    const toggle = (id: string, on: boolean) => setPicked((prev) => { const next = new Set(prev); if (on) next.add(id); else next.delete(id); return next })
+    const exportHistory = async (format: ExportFormat, includeDemo: boolean) => {
+        const name = `eventra-my-events-${year === 'all' ? '' : `${year}-`}${today}`
+        if (format === 'xlsx') await downloadWorkbook(historySheets(exporting, { includeDemo }), `${name}.xlsx`)
+        else downloadText(historyMarkdown(exporting, { includeDemo }, today), `${name}.md`)
+    }
 
     return (
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-8">
@@ -102,6 +123,14 @@ export default function MyEventsHistoryPage() {
                     <SelectTrigger className="w-[230px]" aria-label="Which events to show"><SelectValue /></SelectTrigger>
                     <SelectContent>{SCOPES.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
                 </Select>
+                <Select value={year} onValueChange={setYear}>
+                    <SelectTrigger className="w-[130px]" aria-label="Filter by year"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                        <SelectItem value="all">Any year</SelectItem>
+                        {years.map((y) => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
+                    </SelectContent>
+                </Select>
+                <ExportMenu what={what} count={exporting.length} demoAvailable={hasDemo(exporting)} onExport={exportHistory} />
             </div>
 
             {anyDemo && (
@@ -123,15 +152,18 @@ export default function MyEventsHistoryPage() {
             )}
             {data && visible.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">
-                    {query ? 'No events match this search.' : scope === 'took_part'
+                    {query || year !== 'all' ? 'No events match these filters.' : scope === 'took_part'
                         ? <>No events marked as attended, exhibited, sponsored or spoken at yet. Set how you take part on an event in the <Link href="/library" className="font-medium text-indigo-700 hover:underline dark:text-indigo-300">Eventra Library</Link>.</>
                         : 'Nothing tracked yet.'}
                 </div>
             )}
             {data && visible.length > 0 && (
-                <ul className="space-y-3">
-                    {visible.map((r) => <Row key={r.series.id} series={r.series} summary={r.summary} />)}
-                </ul>
+                <>
+                    <SelectionBar selected={chosen.length} shown={visible.length} onAll={() => setPicked(new Set(visible.map((r) => r.series.id)))} onClear={() => setPicked(new Set())} />
+                    <ul className="space-y-3">
+                        {visible.map((r) => <Row key={r.series.id} series={r.series} summary={r.summary} selected={picked.has(r.series.id)} onSelect={(on) => toggle(r.series.id, on)} />)}
+                    </ul>
+                </>
             )}
         </div>
     )

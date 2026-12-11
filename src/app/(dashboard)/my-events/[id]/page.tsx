@@ -6,6 +6,10 @@ import { ArrowLeft, ExternalLink, Globe, User } from 'lucide-react'
 import { useHistorySeries } from '@/hooks/useMyEvents'
 import { ParticipationBadge } from '@/components/atlas/atlas-badges'
 import { DemoBadge, EditionHistory, Rating } from '@/components/my-events/edition-history'
+import { ExportMenu, type ExportFormat } from '@/components/export-menu'
+import { historyMarkdown, historySheets } from '@/lib/my-events/export'
+import { downloadText, downloadWorkbook } from '@/lib/export-file'
+import { slug } from '@/lib/export-tables'
 import { localDateKey } from '@/lib/date-only'
 import { categoryLabel, editionDateLabel, editionLocationLabel, safeHttpUrl } from '@/lib/atlas/types'
 import { formatMinor } from '@/lib/trips/plan'
@@ -63,13 +67,21 @@ export default function MyEventHistoryPage({ params }: { params: Promise<{ id: s
     const total = moneyLabel(summary.total)
     const lastReview = editions.map((e) => ({ edition: e, review: e.participation?.review ?? null })).find((r) => r.review && (r.review.go_again || r.review.to_improve || r.review.summary))
     const deciding = summary.next && summary.next.id !== lastReview?.edition.id ? summary.next : null
+    const exportHistory = async (format: ExportFormat, includeDemo: boolean) => {
+        const name = `eventra-${slug(series.name)}-history-${today}`
+        if (format === 'xlsx') await downloadWorkbook(historySheets([series], { includeDemo }), `${name}.xlsx`)
+        else downloadText(historyMarkdown([series], { includeDemo }, today), `${name}.md`)
+    }
 
     return (
         <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-8">
             {back}
 
             <header className="space-y-3">
-                <h1 className="flex flex-wrap items-center gap-2 break-words text-2xl font-semibold sm:text-3xl">{series.name}{summary.hasDemo && <DemoBadge />}</h1>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                    <h1 className="flex min-w-0 flex-wrap items-center gap-2 break-words text-2xl font-semibold sm:text-3xl">{series.name}{summary.hasDemo && <DemoBadge />}</h1>
+                    <ExportMenu what={`${series.name}, all years`} count={editions.length} demoAvailable={summary.hasDemo} onExport={exportHistory} />
+                </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
                     {series.organizer && <span className="inline-flex items-center gap-1.5"><User className="h-4 w-4" aria-hidden="true" />{series.organizer}</span>}
                     {site && <a href={site} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-indigo-700 hover:underline dark:text-indigo-300"><Globe className="h-4 w-4" aria-hidden="true" />Official site<ExternalLink className="h-3 w-3" /></a>}
