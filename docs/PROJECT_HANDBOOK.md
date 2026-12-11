@@ -49,9 +49,10 @@ Discover（AI 搜索 + 官网证据核验）
 | 侧栏菜单 | 路由 | 主要文件 | 说明 |
 |---|---|---|---|
 | Discover | `/discover?view=discover` | `components/events/find-events-view.tsx` | AI 活动搜索；两种模式：Discover events / Find a specific event |
-| My Events | `/discover?view=portfolio`（默认） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
+| （My Events 的 Portfolio 标签） | `/discover?view=portfolio`（`/discover` 的默认视图） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
 | Eventra Library | `/library`、`/library/[id]`（旧地址 `/atlas` 永久跳转） | `app/(dashboard)/library/*`、`components/atlas/*` | 展会库：每届展会的全部信息、上传资料解析、官网抓取、公司参与与费用（见 8.4） |
 | Trips | `/trips`、`/trips/new`、`/trips/[id]`、`/settings/travel` | `app/(dashboard)/trips/*`、`components/trips/*` | 出差申请：员工规划门票/机票/酒店/其他费用 → 主管审批 → 付款负责人办理（见 8.5） |
+| My Events | `/my-events`、`/my-events/[id]` | `app/(dashboard)/my-events/*`、`components/my-events/*`、`lib/my-events/history.ts` | 公司与每个展会的历年档案：是否参加、费用、谁参加、住宿、复盘（见 8.6）。**侧栏 My Events 打开的就是这里**；页内标签可切到 Portfolio，Portfolio 标签栏的「History by event」可切回 |
 | Review | `/discover?view=review` | `components/events/review-queue-view.tsx` | 搜索结果审核队列（批准/拒绝） |
 | Overview | `/dashboard` | `app/(dashboard)/dashboard/page.tsx` | 周/月/年日历（.ics 导出）、统计卡 |
 | Leads | `/leads`、`/leads/[id]` | `app/(dashboard)/leads/...` | 线索列表、详情、AI、邮件 |
@@ -441,6 +442,16 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 **和展会库、Discover 的关系**：Discover 导入的活动由数据库触发器自动加进展会库（迁移 `20261208040000`），活动页右上有 Eventra Library 链接；手工建的活动点「Add to Library」。官方酒店来自三条路：成员手工录入、官网抓取（先读 hotel/housing/accommodation 页）、上传资料审核（`apply_atlas_document` 写入，已有同名酒店不覆盖）。
 
 **公司资料**（迁移 `20261208030000`）：每家公司一份 `company_intelligence`，成员都能读写，`user_id` 是最后修改人；`getCompanyContext()` 读的就是这一份。线索评分没有公司资料时返回 409 并提示去填写，绝不用替代资料。
+
+### 8.6 My Events 历年档案（`/my-events`、`/my-events/[id]`）
+
+单位是展会系列，不是某一届。数据来自一条查询（`lib/api/my-events.ts` 的 `SELECT`）：系列 → 各届 → 公司参与 → 费用、参加人（含住宿）、复盘。
+
+- **汇总都在 `lib/my-events/history.ts`**（`tests/my-events.test.ts` 覆盖）：`editionSummary` / `seriesSummary`。金额一律换成「分」按币种分别相加，不同币种不合并；没填金额的住宿不计入合计并单独提示（未知不是 0）；取消的人不计人数和住宿；每条线索成本只在有线索数、单一币种且没有未知金额时才给。
+- **补录**：`components/my-events/history-dialogs.tsx`（参加人、住宿、复盘）。保存一条 demo 记录会把 `is_demo` 清掉，变成真实记录。费用仍在展会库详情页的参与面板里编辑。
+- **demo 标记**：任何含 `is_demo` 行的届次、展会和合计旁都显示 Demo 徽标和说明条，改界面时不要去掉。
+- 没做的：出差申请批准后自动加入参加人名单（`trip_request_id` 字段已留）；出差实际花费没有并入合计（付款人以外的人看不到全部出差记录，合计会因人而异）；参与方式仍在展会库里改。
+- `npm run db:types` 在 Windows 上会失败并把 `src/types/database.ts` 清空（找不到 `supabase` 命令）；用 `npx supabase gen types typescript --linked --schema public` 先写到临时文件再覆盖。
 
 ---
 

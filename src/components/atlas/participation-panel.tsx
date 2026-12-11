@@ -202,7 +202,7 @@ function CostDialog({ open, onOpenChange, participationId, cost }: { open: boole
     )
 }
 
-export function ParticipationPanel({ editionId, participation, eventId }: { editionId: string; participation: Participation | null; eventId: string | null }) {
+export function ParticipationPanel({ editionId, seriesId, participation, eventId }: { editionId: string; seriesId: string; participation: Participation | null; eventId: string | null }) {
     const [editing, setEditing] = useState(false)
     const [costDialog, setCostDialog] = useState<{ cost: ParticipationCost | null } | null>(null)
     const { data: isAdmin } = useIsAdmin()
@@ -233,6 +233,12 @@ export function ParticipationPanel({ editionId, participation, eventId }: { edit
                 </dl>
             ) : (
                 <p className="text-sm text-muted-foreground">Your company has no record for this edition yet. Track it to note whether we plan to go, and to record costs.</p>
+            )}
+
+            {participation && (
+                <Link href={`/my-events/${seriesId}#year-${editionId}`} className="flex items-center gap-1.5 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300">
+                    People, lodging and review, year by year <ExternalLink className="h-3.5 w-3.5" />
+                </Link>
             )}
 
             {linkedEvent && (
