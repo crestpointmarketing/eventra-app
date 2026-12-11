@@ -2,11 +2,13 @@
 
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
-import { CalendarRange, Search } from 'lucide-react'
+import { CalendarRange, Search, Upload } from 'lucide-react'
 import { useHistoryList } from '@/hooks/useMyEvents'
+import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { ParticipationBadge } from '@/components/atlas/atlas-badges'
 import { DemoBadge, Rating } from '@/components/my-events/edition-history'
 import { ExportMenu, RowCheckbox, SelectionBar, type ExportFormat } from '@/components/export-menu'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { localDateKey } from '@/lib/date-only'
@@ -61,6 +63,7 @@ function Row({ series, summary, selected, onSelect }: { series: HistorySeries; s
 
 export default function MyEventsHistoryPage() {
     const { data, isLoading, isError, refetch, isFetching } = useHistoryList()
+    const admin = useIsAdmin()
     const [query, setQuery] = useState('')
     const [scope, setScope] = useState<Scope>('took_part')
     const [year, setYear] = useState('all')
@@ -131,6 +134,7 @@ export default function MyEventsHistoryPage() {
                     </SelectContent>
                 </Select>
                 <ExportMenu what={what} count={exporting.length} demoAvailable={hasDemo(exporting)} onExport={exportHistory} />
+                {admin.data && <Button asChild variant="outline"><Link href="/my-events/import"><Upload className="mr-2 h-4 w-4" aria-hidden="true" />Import history</Link></Button>}
             </div>
 
             {anyDemo && (

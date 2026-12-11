@@ -917,3 +917,85 @@ test('an event added to the library keeps how the company already takes part', a
         assert.deepEqual((await db.query<{ participation_type: string; engagement_type: string | null }>('SELECT p.participation_type, e.engagement_type FROM public.company_participations p JOIN public.events e ON e.id = p.event_id WHERE e.id=$1', [plain])).rows[0], { participation_type: 'watching', engagement_type: null })
     } finally { await db.close() }
 })
+
+test('history import: administrators only, all or nothing, never overwrites, and can be undone', async () => {
+    const db = await database()
+    const pilotOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c000001'
+    const count = async (table: string) => Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM public.${table}`)).rows[0].n)
+    try {
+        await db.exec(`RESET ROLE; UPDATE public.eventra_members SET role='admin' WHERE user_id='${owner}'; UPDATE public.eventra_members SET role='member' WHERE user_id='${colleague}';`)
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year) VALUES($1,'Ai4 2025',2025) RETURNING id", [series])).rows[0].id
+        const participation = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,'attendee','Owner') RETURNING id", [edition])).rows[0].id
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount,currency) VALUES($1,'Booth fee',12000,'USD')", [participation])
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount,currency,is_demo) VALUES($1,'Demo cost',1,'USD',true)", [participation])
+        await db.query("INSERT INTO public.participation_attendees(participation_id,name,is_demo) VALUES($1,'Alex (demo)',true)", [participation])
+        await db.query("INSERT INTO public.participation_reviews(participation_id,organization_id,rating,summary) VALUES($1,$2,4,'Kept')", [participation, pilotOrg])
+
+        const items = [
+            {
+                edition_id: edition, participation_type: 'exhibitor', set_type: true, stage: 'completed', owner_names: 'Someone else',
+                costs: [{ item: ' booth FEE ', amount: 12000, currency: 'USD', notes: 'row 2' }, { item: 'Shipping', amount: 850.5, currency: 'USD', notes: 'row 2' }],
+                attendees: [{ name: 'Ana Li', role: 'attendee', status: 'attended', stay: { hotel_name: 'Venetian', check_in: '2025-08-10', check_out: '2025-08-13', total_minor: 90000, currency: 'USD' } }, { name: 'Bo Chen', status: 'attended' }],
+                review: { rating: 2, leads_captured: 40, summary: 'From the file' },
+            },
+            {
+                new_edition: { series_id: series, name: 'Ai4 2024', year: 2024, start_date: '2024-08-12', end_date: '2024-08-14', city: 'Las Vegas' },
+                participation_type: 'attendee', owner_names: 'Ana Li', costs: [{ item: 'Tickets', amount: 1500, currency: 'USD' }], attendees: [],
+            },
+            {
+                new_edition: { series_name: 'HLTH', name: 'HLTH 2024', year: 2024 },
+                participation_type: 'watching', costs: [], attendees: [],
+            },
+        ]
+
+        await asUser(db, colleague)
+        await assert.rejects(db.query('SELECT public.apply_history_import($1,$2)', ['tracker.xlsx', JSON.stringify(items)]), /Only an administrator/)
+        await asUser(db, outsider)
+        await assert.rejects(db.query('SELECT public.apply_history_import($1,$2)', ['tracker.xlsx', JSON.stringify(items)]), /Only an administrator/)
+
+        // One bad row leaves nothing behind, not even the import record or a new library entry.
+        await asUser(db, owner)
+        const broken = [...items, { new_edition: { series_name: 'Broken', name: 'Broken 2024', year: 2024 }, costs: [], attendees: [] }]
+        await assert.rejects(db.query('SELECT public.apply_history_import($1,$2)', ['tracker.xlsx', JSON.stringify(broken)]), /how the company took part/)
+        assert.equal(await count('history_imports'), 0)
+        assert.equal(await count('participation_costs'), 2)
+        assert.equal((await db.query("SELECT 1 FROM public.event_series WHERE name IN ('HLTH','Broken')")).rows.length, 0)
+
+        const result = (await db.query<{ r: any }>('SELECT public.apply_history_import($1,$2) AS r', ['tracker.xlsx', JSON.stringify(items)])).rows[0].r
+        assert.deepEqual({ events: result.events, participations: result.participations, costs: result.costs, people: result.people, stays: result.stays, reviews: result.reviews, skipped: result.skipped },
+            { events: 3, participations: 2, costs: 2, people: 2, stays: 1, reviews: 1, skipped: 1 })
+        assert.equal(result.created_editions.length, 2)
+        assert.equal(result.created_series.length, 1)
+
+        // The existing cost was not doubled, the placeholders are gone, and the recorded review kept its own values.
+        assert.deepEqual((await db.query<{ item: string }>('SELECT item FROM public.participation_costs WHERE participation_id=$1 ORDER BY item', [participation])).rows.map((r) => r.item), ['Booth fee', 'Shipping'])
+        assert.deepEqual((await db.query<{ name: string; organization_id: string; created_by: string }>('SELECT name, organization_id, created_by FROM public.participation_attendees WHERE participation_id=$1 ORDER BY name', [participation])).rows,
+            [{ name: 'Ana Li', organization_id: pilotOrg, created_by: owner }, { name: 'Bo Chen', organization_id: pilotOrg, created_by: owner }])
+        assert.deepEqual((await db.query('SELECT rating, leads_captured, summary FROM public.participation_reviews WHERE participation_id=$1', [participation])).rows[0], { rating: 4, leads_captured: 40, summary: 'Kept' })
+        assert.deepEqual((await db.query('SELECT participation_type, owner_names FROM public.company_participations WHERE id=$1', [participation])).rows[0], { participation_type: 'exhibitor', owner_names: 'Owner' })
+        assert.deepEqual((await db.query("SELECT year, status, date_precision, city FROM public.event_editions WHERE name='Ai4 2024'")).rows[0], { year: 2024, status: 'completed', date_precision: 'exact', city: 'Las Vegas' })
+
+        // Importing the same file again adds nothing.
+        const again = (await db.query<{ r: any }>('SELECT public.apply_history_import($1,$2) AS r', ['tracker.xlsx', JSON.stringify(items)])).rows[0].r
+        assert.deepEqual({ costs: again.costs, people: again.people, stays: again.stays, participations: again.participations, editions: again.created_editions.length }, { costs: 0, people: 0, stays: 0, participations: 0, editions: 0 })
+
+        // Members see the record of imports but cannot write it or undo one.
+        await asUser(db, colleague)
+        assert.equal((await db.query('SELECT 1 FROM public.history_imports')).rows.length, 2)
+        await assert.rejects(db.query("INSERT INTO public.history_imports(organization_id,file_name) VALUES($1,'x')", [pilotOrg]), /permission denied/)
+        await assert.rejects(db.query('SELECT public.undo_history_import($1)', [result.import_id]), /Only an administrator/)
+        await asUser(db, outsider)
+        assert.equal((await db.query('SELECT 1 FROM public.history_imports')).rows.length, 0)
+
+        await asUser(db, owner)
+        const undone = (await db.query<{ r: any }>('SELECT public.undo_history_import($1) AS r', [result.import_id])).rows[0].r
+        assert.deepEqual(undone, { costs: 2, people: 2, stays: 1, reviews: 0, participations: 2, editions: 2 })
+        assert.deepEqual((await db.query<{ item: string }>('SELECT item FROM public.participation_costs ORDER BY item')).rows.map((r) => r.item), ['Booth fee'])
+        assert.equal(await count('participation_attendees'), 0)
+        assert.equal((await db.query("SELECT 1 FROM public.event_series WHERE name='HLTH'")).rows.length, 0)
+        assert.equal((await db.query("SELECT 1 FROM public.event_editions WHERE name='Ai4 2025'")).rows.length, 1)
+        await assert.rejects(db.query('SELECT public.undo_history_import($1)', [result.import_id]), /already undone/)
+    } finally { await db.close() }
+})

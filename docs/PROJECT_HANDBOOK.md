@@ -451,6 +451,14 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
   - My Events → `lib/my-events/export.ts`：Excel 五个工作表（By year、Costs、People、Lodging、Reviews），Markdown 每个展会一节、每年一小节。**默认不含 demo 行**，合计也只按真实行重算；勾「Include demo data」才带上，并逐行标出。
   - 展会库 → `lib/atlas/export.ts`：只有展会客观信息，不含任何公司参与或费用；只知道月份的日期不写成具体某天。
   - 新增可导出的列表：用 `lib/export-tables.ts` 的 `Sheet` 描述表格，界面用 `components/export-menu.tsx` 的 `ExportMenu` / `RowCheckbox` / `SelectionBar`。
+- **导入历史**（`/my-events/import`，仅管理员；迁移 `20261211040000_history_import.sql`）：上传公司自己的追踪表（.xlsx / .csv，≤10MB），三步：确认各列含义 → 逐个展会核对 → 写入。
+  - **文件不上传**：`lib/my-events/import-file.ts` 在浏览器里读成单元格网格。只有表头和每列最多 5 个示例值发给 `POST /api/my-events/import/columns`（gpt-4o-mini，提示词在 `lib/my-events/import-prompt.ts`）。**AI 只负责说每一列是什么**，之后所有写入的值都由代码从单元格读出，AI 没有机会改数字、人名或日期。AI 不可用时用 `guessColumns` 按表头猜，界面上每列都能手工改。
+  - **读取规则**（`lib/my-events/import.ts`，`tests/history-import.test.ts` 覆盖）：按「展会名 + 年份」合并多行；年份依次取年份列、开始日期、展会名里的年份、工作表名。金额读不出（TBD、"about 5k"）就是未知并提示，0 不生成费用行；**币种只认写明的 ISO 代码，不从 $ 推断**，没写的由导入人为整个文件选一次。`3/4/2025` 这种分不清月日的日期不采用，只用年份。人数（"3"）不是人名。多行说法不一致时用先出现的并提示。合计列在同时有分项时不导入（避免重复计算），预算列不算费用。
+  - **住宿**：一行只有一个人时才生成该人的住宿记录；多人共用一个酒店金额时记成一条 `Lodging – 酒店名` 费用（分不清是谁的）。
+  - **匹配展会库**（`matchEvent`）：只有名称或别名完全一致才自动选中；相似的只作为建议，必须由人确认。库里有这个展会但没有那一年 → 新增该年届次；库里没有 → 新建展会。年份、参与方式缺失时必须由人填，不默认。
+  - **写入**：RPC `apply_history_import(p_file_name, p_items)`，仅本公司管理员，全有或全无。**不覆盖已有记录**：相同的费用（名称+金额+币种）、已有的人和住宿跳过；已有复盘只填空字段；参与方式与文件不一致时默认保留现有的，勾选才改。有真实数据写入的展会，其 demo 占位行会被删除。每行备注里写明来源（文件名、工作表、行号）。
+  - **撤销**：每次导入记在 `history_imports`，写入的行带 `import_id`。`undo_history_import(p_import)` 删除该次导入新增的费用、人（连同住宿）、复盘，以及因此变空的参与记录和没人动过的新建届次/展会。填进已有复盘的字段和改过的参与方式不会还原。
+  - 还没做：PDF / Word 等非表格资料的导入；在单个展会档案页或新建展会时上传；公共信息（日期、地点）目前只用于新建届次，不会更新展会库已有届次。
 - 没做的：出差申请批准后自动加入参加人名单（`trip_request_id` 字段已留）；出差实际花费没有并入合计（付款人以外的人看不到全部出差记录，合计会因人而异）；参与方式仍在展会库里改。
 - `npm run db:types` 在 Windows 上会失败并把 `src/types/database.ts` 清空（找不到 `supabase` 命令）；用 `npx supabase gen types typescript --linked --schema public` 先写到临时文件再覆盖。
 
