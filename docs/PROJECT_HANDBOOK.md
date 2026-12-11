@@ -111,18 +111,14 @@ Supabase CLI 新版注意：`db query` 用 `--remote`（`--linked` 已弃用）�
 
 ### 2.5 管理团队成员与管理员
 
-没有应用内成员管理。授权方式（在 Supabase SQL 编辑器执行）：
+在应用里做：**Settings → Members**（`app/(dashboard)/settings/members/page.tsx`，迁移 `20261211020000_member_management.sql`）。管理员可以加人、改角色、移除、设主管和付款负责人；普通成员只读。
 
-```sql
--- 加入团队（用户须先注册）
-insert into public.eventra_members(user_id)
-select id from auth.users where lower(email) = 'someone@example.com';
--- 设为管理员（可增删改所有人的记录）
-update public.eventra_members set role = 'admin'
-where user_id = (select id from auth.users where lower(email) = 'someone@example.com');
-```
+- 加人 = 给**已注册并已确认邮箱**的账号开通访问（`add_org_member(email, role, supervisor)`）。系统不发邀请邮件：对方先在登录页注册，管理员再输入同一个邮箱。加人时必须选主管（或明确选「没有」），否则对方无法提交出差。
+- 改角色 `set_org_member_role`：每家公司至少保留一个管理员。移除 `remove_org_member`：不能移除自己；只收回访问，账号和他创建的数据都保留，他担任的付款人和主管关系被清空。
+- 三个函数都只对本公司管理员开放、只动本公司成员；`eventra_members` 仍然不能从前端直接写。
+- 直接用 SQL 加人时注意 `eventra_members.organization_id` 必填（旧的 `insert into eventra_members(user_id)` 写法会失败）。
 
-当前成员与角色以数据库为准（`select u.email, m.role from eventra_members m join auth.users u on u.id = m.user_id`）。仓库是公开的，不要在任何提交里写入账号、密码或密钥。
+当前成员与角色以数据库为准。仓库是公开的，不要在任何提交里写入账号、密码或密钥。
 
 ---
 
@@ -317,7 +313,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 ### 6.4 新迁移的写法要求
 
 - 文件名 `YYYYMMDDHHMMSS_描述.sql`，排序在已有文件之后；用 `BEGIN; ... COMMIT;` 包裹。
-- **必须能在 PGlite 测试环境跑通**：只可使用测试桩提供的角色 anon/authenticated/service_role、`auth.users(id, email, raw_user_meta_data)`、`auth.uid()`、`auth.email()`、`auth.role()`、`extensions.uuid_generate_v4()`、`storage.buckets`、`storage.foldername()`、`storage.objects(bucket_id, name)`；不要 `CREATE EXTENSION`、`auth.jwt()`、pg_cron、pg_net、vault。
+- **必须能在 PGlite 测试环境跑通**：只可使用测试桩提供的角色 anon/authenticated/service_role、`auth.users(id, email, raw_user_meta_data, email_confirmed_at)`、`auth.uid()`、`auth.email()`、`auth.role()`、`extensions.uuid_generate_v4()`、`storage.buckets`、`storage.foldername()`、`storage.objects(bucket_id, name)`；不要 `CREATE EXTENSION`、`auth.jwt()`、pg_cron、pg_net、vault。
 - 替换已有函数前，先对比线上版本和仓库版本是否一致（曾发生过线上手动建过函数、迁移记录缺失的情况，需要 `supabase migration repair`）。
 - 在 `tests/database.test.ts` 加对应测试（用 `asUser(db, id)` 切换身份）。
 
@@ -585,7 +581,7 @@ export async function POST(request: NextRequest) {
 - 首页演示视频与营销数字是占位。
 
 **未完成**
-- 应用内成员邀请/管理、角色管理界面（目前只能 SQL）。
+- 邀请邮件（成员管理界面已有，但要对方先注册）。
 - 线索编辑与删除入口；活动内新增/移除线索。
 - 真实发信与送达追踪、邮件通知、通知中心。
 - 多工作区、OAuth/2FA。
