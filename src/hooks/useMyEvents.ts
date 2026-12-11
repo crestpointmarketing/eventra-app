@@ -12,6 +12,7 @@ import {
     type ReviewInput,
     type StayInput,
 } from '@/lib/api/my-events'
+import { refreshEventData } from '@/lib/query-refresh'
 
 export function useHistoryList() {
     return useQuery({ queryKey: ['my-events', 'list'], queryFn: fetchHistoryList })
@@ -20,17 +21,14 @@ export function useHistorySeries(id: string) {
     return useQuery({ queryKey: ['my-events', 'series', id], queryFn: () => fetchHistorySeries(id), enabled: !!id })
 }
 
-/** Every write refreshes the list and the open event. Costs are edited in the library panel, so that cache is refreshed too. */
+/** Every write refreshes My Events, the library (costs are edited there) and the event views. */
 function useHistoryMutation<V>(fn: (vars: V) => Promise<void>, success: string) {
     const queryClient = useQueryClient()
     return useMutation({
         mutationFn: fn,
         onSuccess: () => toast.success(success),
         onError: (error) => toast.error(error instanceof Error ? error.message : 'Something went wrong. Try again.'),
-        onSettled: () => {
-            queryClient.invalidateQueries({ queryKey: ['my-events'] })
-            queryClient.invalidateQueries({ queryKey: ['atlas'] })
-        },
+        onSettled: () => refreshEventData(queryClient),
     })
 }
 
