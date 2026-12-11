@@ -51,7 +51,7 @@ interface NavItem {
 
 const MAIN_NAV: NavItem[] = [
     { label: 'Discover', href: '/discover?view=discover', icon: Search, match: ['/discover?view=discover'] },
-    { label: 'My Events', href: '/discover?view=portfolio', icon: CalendarRange, match: ['/discover?view=portfolio', '/discover?view=insights', '/events'] },
+    { label: 'My Events', href: '/discover?view=portfolio', icon: CalendarRange, match: ['/discover?view=portfolio', '/discover?view=insights', '/events', '/my-events'] },
     { label: 'Eventra Library', href: '/library', icon: Library, match: ['/library'] },
     { label: 'Trips', href: '/trips', icon: Plane, match: ['/trips'] },
     { label: 'Review', href: '/discover?view=review', icon: ClipboardCheck, match: ['/discover?view=review'] },
@@ -74,6 +74,7 @@ const PAGE_TITLES: [string, string][] = [
     ['/events/new', 'Add event'],
     ['/events', 'Event'],
     ['/library', 'Eventra Library'],
+    ['/my-events', 'My Events'],
     ['/trips/new', 'New trip'],
     ['/trips', 'Trips'],
     ['/dashboard', 'Overview'],

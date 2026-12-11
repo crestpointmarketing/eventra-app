@@ -475,6 +475,7 @@ function EventPulseContent() {
                 {/* Tab bar */}
                 <div className="flex flex-wrap items-center gap-y-2 border-b border-zinc-200 dark:border-zinc-700 mb-6">
                     <Link href="/dashboard" className="shrink-0 border-b-2 border-transparent px-3 py-3 text-sm font-medium text-muted-foreground hover:text-zinc-700 dark:hover:text-zinc-300 sm:px-5">Overview</Link>
+                    <Link href="/my-events" className="shrink-0 border-b-2 border-transparent px-3 py-3 text-sm font-medium text-muted-foreground hover:text-zinc-700 dark:hover:text-zinc-300 sm:px-5">History by event</Link>
                     {TAB_LABELS.filter(tab => tab.id !== 'discover').map(tab => (
                         <button
                             key={tab.id}

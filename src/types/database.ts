@@ -1,7 +1,3 @@
-// Generated from the production schema with `npm run db:types`. Do not edit by hand.
-// Not yet wired into the Supabase clients: new code can use Tables<'name'> / TablesInsert<'name'>;
-// existing modules move over one at a time (see the handbook, F06).
-
 export type Json =
   | string
   | number
@@ -198,6 +194,89 @@ export type Database = {
             columns: ["task_id"]
             isOneToOne: false
             referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      attendee_stays: {
+        Row: {
+          attendee_id: string
+          check_in: string | null
+          check_out: string | null
+          confirmation_number: string | null
+          created_at: string
+          created_by: string | null
+          currency: string
+          edition_hotel_id: string | null
+          hotel_name: string
+          id: string
+          is_demo: boolean
+          nightly_rate_minor: number | null
+          notes: string | null
+          occupants: number
+          organization_id: string
+          total_minor: number | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          attendee_id: string
+          check_in?: string | null
+          check_out?: string | null
+          confirmation_number?: string | null
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          edition_hotel_id?: string | null
+          hotel_name: string
+          id?: string
+          is_demo?: boolean
+          nightly_rate_minor?: number | null
+          notes?: string | null
+          occupants?: number
+          organization_id: string
+          total_minor?: number | null
+          updated_at?: string
+        }
+        Update: {
+          attendee_id?: string
+          check_in?: string | null
+          check_out?: string | null
+          confirmation_number?: string | null
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          edition_hotel_id?: string | null
+          hotel_name?: string
+          id?: string
+          is_demo?: boolean
+          nightly_rate_minor?: number | null
+          notes?: string | null
+          occupants?: number
+          organization_id?: string
+          total_minor?: number | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "attendee_stays_attendee_id_fkey"
+            columns: ["attendee_id"]
+            isOneToOne: false
+            referencedRelation: "participation_attendees"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "attendee_stays_edition_hotel_id_fkey"
+            columns: ["edition_hotel_id"]
+            isOneToOne: false
+            referencedRelation: "edition_hotels"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "attendee_stays_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
             referencedColumns: ["id"]
           },
         ]
@@ -2349,6 +2428,77 @@ export type Database = {
           },
         ]
       }
+      participation_attendees: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          id: string
+          is_demo: boolean
+          name: string
+          notes: string | null
+          organization_id: string
+          participation_id: string
+          role: string
+          status: string
+          trip_request_id: string | null
+          updated_at: string
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_demo?: boolean
+          name: string
+          notes?: string | null
+          organization_id: string
+          participation_id: string
+          role?: string
+          status?: string
+          trip_request_id?: string | null
+          updated_at?: string
+          user_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_demo?: boolean
+          name?: string
+          notes?: string | null
+          organization_id?: string
+          participation_id?: string
+          role?: string
+          status?: string
+          trip_request_id?: string | null
+          updated_at?: string
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "participation_attendees_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "participation_attendees_participation_id_fkey"
+            columns: ["participation_id"]
+            isOneToOne: false
+            referencedRelation: "company_participations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "participation_attendees_trip_request_id_fkey"
+            columns: ["trip_request_id"]
+            isOneToOne: false
+            referencedRelation: "trip_requests"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       participation_costs: {
         Row: {
           amount: number
@@ -2358,6 +2508,7 @@ export type Database = {
           document_id: string | null
           id: string
           invoice_number: string | null
+          is_demo: boolean
           item: string
           notes: string | null
           participation_id: string
@@ -2374,6 +2525,7 @@ export type Database = {
           document_id?: string | null
           id?: string
           invoice_number?: string | null
+          is_demo?: boolean
           item: string
           notes?: string | null
           participation_id: string
@@ -2389,6 +2541,7 @@ export type Database = {
           document_id?: string | null
           id?: string
           invoice_number?: string | null
+          is_demo?: boolean
           item?: string
           notes?: string | null
           participation_id?: string
@@ -2406,6 +2559,82 @@ export type Database = {
           },
           {
             foreignKeyName: "participation_costs_participation_id_fkey"
+            columns: ["participation_id"]
+            isOneToOne: false
+            referencedRelation: "company_participations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      participation_reviews: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          currency: string
+          go_again: string | null
+          id: string
+          is_demo: boolean
+          leads_captured: number | null
+          meetings_held: number | null
+          organization_id: string
+          participation_id: string
+          pipeline_minor: number | null
+          rating: number | null
+          summary: string | null
+          to_improve: string | null
+          updated_at: string
+          updated_by: string | null
+          went_well: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          go_again?: string | null
+          id?: string
+          is_demo?: boolean
+          leads_captured?: number | null
+          meetings_held?: number | null
+          organization_id: string
+          participation_id: string
+          pipeline_minor?: number | null
+          rating?: number | null
+          summary?: string | null
+          to_improve?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          went_well?: string | null
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          go_again?: string | null
+          id?: string
+          is_demo?: boolean
+          leads_captured?: number | null
+          meetings_held?: number | null
+          organization_id?: string
+          participation_id?: string
+          pipeline_minor?: number | null
+          rating?: number | null
+          summary?: string | null
+          to_improve?: string | null
+          updated_at?: string
+          updated_by?: string | null
+          went_well?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "participation_reviews_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "participation_reviews_participation_id_fkey"
             columns: ["participation_id"]
             isOneToOne: false
             referencedRelation: "company_participations"
@@ -3262,6 +3491,7 @@ export type Database = {
       }
       delete_events_atomic: { Args: { event_ids: string[] }; Returns: number }
       get_shared_event: { Args: { token: string }; Returns: Json }
+      host_of: { Args: { url: string }; Returns: string }
       import_event_search: {
         Args: {
           p_job: string
@@ -3279,6 +3509,7 @@ export type Database = {
       is_eventra_member: { Args: Record<PropertyKey, never>; Returns: boolean }
       is_org_admin: { Args: { p_org: string }; Returns: boolean }
       is_org_payer: { Args: { p_org: string }; Returns: boolean }
+      link_event_to_library: { Args: { p_event: string }; Returns: string }
       list_org_members: {
         Args: Record<PropertyKey, never>
         Returns: {
