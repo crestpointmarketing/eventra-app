@@ -822,3 +822,98 @@ test('administrators add, promote and remove members of their own company only',
         assert.deepEqual(await members(), [{ user_id: stranger, role: 'admin', supervisor_user_id: null }])
     } finally { await db.close() }
 })
+
+test('how the company takes part stays the same on the event and on its participation record', async () => {
+    const db = await database()
+    const engagement = async (id: string) => (await db.query<{ engagement_type: string | null }>('SELECT engagement_type FROM public.events WHERE id=$1', [id])).rows[0].engagement_type
+    const part = async (id: string) => (await db.query<{ participation_type: string; owner_id: string | null; owner_names: string | null }>('SELECT participation_type, owner_id, owner_names FROM public.company_participations WHERE id=$1', [id])).rows[0]
+    const newEvent = async (name: string, eng: string | null) => (await db.query<{ id: string }>("INSERT INTO public.events(name,event_type,owner_id,engagement_type) VALUES($1,'Summit',$2,$3) RETURNING id", [name, owner, eng])).rows[0].id
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = async (year: number, legacy: string | null = null) => (await db.query<{ id: string }>('INSERT INTO public.event_editions(series_id,name,year,legacy_event_id) VALUES($1,$2,$3,$4) RETURNING id', [series, `Ai4 ${year}`, year, legacy])).rows[0].id
+
+        // Linked through event_id. A new "watching" record takes the event's existing choice, with an owner.
+        const e1 = await newEvent('Ai4 2027', 'Attend')
+        const p1 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,event_id) VALUES($1,'watching',$2) RETURNING id", [await edition(2027), e1])).rows[0].id
+        assert.deepEqual(await part(p1), { participation_type: 'attendee', owner_id: owner, owner_names: null })
+        assert.equal(await engagement(e1), 'Attend')
+
+        // Participation -> event, for every type.
+        for (const [type, shown] of [['sponsor', 'Sponsor'], ['exhibitor', 'Exhibit'], ['speaker', 'Speaking'], ['attendee', 'Attend'], ['watching', 'Follow'], ['declined', 'Follow'], ['withdrawn', 'Follow'], ['not_pursued', 'Follow']]) {
+            await db.query('UPDATE public.company_participations SET participation_type=$1 WHERE id=$2', [type, p1])
+            assert.equal(await engagement(e1), shown, type)
+        }
+        // "Follow" on the event never reopens a decision not to go; a real change does.
+        assert.equal((await part(p1)).participation_type, 'not_pursued')
+        await db.query("UPDATE public.events SET name='Ai4 2027 (renamed)', engagement_type='Follow' WHERE id=$1", [e1])
+        assert.equal((await part(p1)).participation_type, 'not_pursued')
+        // Event -> participation, by a colleague who does not own the event.
+        await asUser(db, colleague)
+        for (const [shown, type] of [['Sponsor', 'sponsor'], ['Exhibit', 'exhibitor'], ['Speaking', 'speaker'], ['Attend', 'attendee'], ['Follow', 'watching']]) {
+            await db.query('UPDATE public.events SET engagement_type=$1 WHERE id=$2', [shown, e1])
+            assert.equal((await part(p1)).participation_type, type, shown)
+        }
+        // Clearing the engagement leaves the record as it is.
+        await db.query('UPDATE public.events SET engagement_type=NULL WHERE id=$1', [e1])
+        assert.equal((await part(p1)).participation_type, 'watching')
+
+        // Linked through the edition's legacy_event_id, with no owner on the record yet.
+        await asUser(db, owner)
+        const e2 = await newEvent('Ai4 2026', null)
+        const p2 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type) VALUES($1,'watching') RETURNING id", [await edition(2026, e2)])).rows[0].id
+        // Being in the library does not label an unmarked event "Follow"...
+        assert.equal(await engagement(e2), null)
+        // ...but a decision on either side reaches the other; the person who decided becomes the owner.
+        await asUser(db, colleague)
+        await db.query("UPDATE public.events SET engagement_type='Exhibit' WHERE id=$1", [e2])
+        assert.deepEqual(await part(p2), { participation_type: 'exhibitor', owner_id: colleague, owner_names: null })
+        await db.query("UPDATE public.company_participations SET participation_type='sponsor' WHERE id=$1", [p2])
+        assert.equal(await engagement(e2), 'Sponsor')
+
+        // With no session, taking part is recorded as not assigned rather than failing.
+        await db.exec("RESET ROLE; SELECT set_config('request.jwt.claim.sub','',false)")
+        const e3 = await newEvent('Ai4 2025', null)
+        const p3 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type) VALUES($1,'watching') RETURNING id", [await edition(2025, e3)])).rows[0].id
+        await db.query("UPDATE public.events SET engagement_type='Attend' WHERE id=$1", [e3])
+        assert.deepEqual(await part(p3), { participation_type: 'attendee', owner_id: null, owner_names: 'Not assigned' })
+
+        // An existing record that gets linked to an event later: a decided record wins, a watching one adopts the event's.
+        const e4 = await newEvent('Ai4 2024', 'Attend')
+        const p4 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,'sponsor','Owner') RETURNING id", [await edition(2024)])).rows[0].id
+        await db.query('UPDATE public.company_participations SET event_id=$1 WHERE id=$2', [e4, p4])
+        assert.equal(await engagement(e4), 'Sponsor')
+        const e5 = await newEvent('Ai4 2023', 'Speaking')
+        const p5 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type) VALUES($1,'watching') RETURNING id", [await edition(2023)])).rows[0].id
+        await db.query('UPDATE public.company_participations SET event_id=$1 WHERE id=$2', [e5, p5])
+        assert.equal((await part(p5)).participation_type, 'speaker')
+        assert.equal(await engagement(e5), 'Speaking')
+
+        // The one-time alignment: the record wins, unmarked events are left alone, and it reports what changed.
+        await db.exec(`SET session_replication_role = replica;
+            UPDATE public.events SET engagement_type='Attend' WHERE id='${e4}';
+            UPDATE public.events SET engagement_type=NULL WHERE id='${e5}';
+            UPDATE public.events SET engagement_type='Follow' WHERE id='${e1}';
+            UPDATE public.company_participations SET participation_type='declined' WHERE id='${p1}';
+            SET session_replication_role = DEFAULT;`)
+        assert.equal((await db.query<{ n: number }>('SELECT public.align_event_engagement() AS n')).rows[0].n, 1)
+        assert.deepEqual([await engagement(e4), await engagement(e5), await engagement(e1)], ['Sponsor', null, 'Follow'])
+        assert.equal((await db.query<{ n: number }>('SELECT public.align_event_engagement() AS n')).rows[0].n, 0)
+        await asUser(db, owner)
+        await assert.rejects(db.query('SELECT public.align_event_engagement()'), /permission denied/)
+    } finally { await db.close() }
+})
+
+test('an event added to the library keeps how the company already takes part', async () => {
+    const db = await database()
+    const result = JSON.stringify({ search: { name: 'HLTH 2028', sources: [{ kind: 'official_edition', url: 'https://www.hlth.com/2028' }], resolved: { organizer: { value: 'HLTH Inc.', status: 'verified', evidence: [] }, series: { value: null, status: 'unknown', evidence: [] } } } })
+    try {
+        await asUser(db, colleague)
+        const created = (await db.query<{ id: string }>("INSERT INTO public.events(name,event_type,owner_id,start_date,end_date,engagement_type,metadata) VALUES('HLTH 2028','Summit',$1,'2028-10-15','2028-10-17','Exhibit',$2) RETURNING id", [colleague, result])).rows[0].id
+        const row = (await db.query<{ participation_type: string; owner_id: string; engagement_type: string }>('SELECT p.participation_type, p.owner_id, e.engagement_type FROM public.company_participations p JOIN public.events e ON e.id = p.event_id WHERE e.id=$1', [created])).rows[0]
+        assert.deepEqual(row, { participation_type: 'exhibitor', owner_id: colleague, engagement_type: 'Exhibit' })
+        // An event with nothing marked is on the list as watching, and stays unmarked.
+        const plain = (await db.query<{ id: string }>("INSERT INTO public.events(name,event_type,owner_id,start_date,metadata) VALUES('HLTH 2029','Summit',$1,'2029-10-15',$2) RETURNING id", [colleague, result.replace('2028', '2029')])).rows[0].id
+        assert.deepEqual((await db.query<{ participation_type: string; engagement_type: string | null }>('SELECT p.participation_type, e.engagement_type FROM public.company_participations p JOIN public.events e ON e.id = p.event_id WHERE e.id=$1', [plain])).rows[0], { participation_type: 'watching', engagement_type: null })
+    } finally { await db.close() }
+})

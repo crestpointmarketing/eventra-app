@@ -236,7 +236,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 | 表 | 用途 | 关键列 / 注意 |
 |---|---|---|
-| `events` | 活动组合 | `owner_id`（必填，无 FK，所有权键）；`name`、`event_type`（自由文本，分类见 `lib/events/taxonomy.ts`）；`status`（无约束：draft/planning/planned/upcoming/live/completed/canceled）；`start_date`/`end_date`（date，CHECK end≥start）；`engagement_type`（CHECK：Sponsor/Exhibit/Attend/Speaking/Follow）；`discovery_priority`（High/Medium/Low）；`source`（manual/ai_discovered）；`url` **和** `website_url`（重复列：`eventInsert` 与编辑页写两列同值；AI 导入和队列批准只写 `website_url`，`url` 为空。读取时用 `website_url ?? url`）；`metadata.search`（导入的完整搜索结果，含 `editionKey`/`seriesKey`）；`share_token`/`share_expires_at`；预算与目标/实际线索、收入；`deleted_at`（部分代码遵守）；时间戳是 `timestamp without time zone`，**无 updated_at 触发器** |
+| `events` | 活动组合 | `owner_id`（必填，无 FK，所有权键）；`name`、`event_type`（自由文本，分类见 `lib/events/taxonomy.ts`）；`status`（无约束：draft/planning/planned/upcoming/live/completed/canceled）；`start_date`/`end_date`（date，CHECK end≥start）；`engagement_type`（CHECK：Sponsor/Exhibit/Attend/Speaking/Follow；**是参与记录的镜像**，由触发器与 `company_participations.participation_type` 双向同步，见 8.6）；`discovery_priority`（High/Medium/Low）；`source`（manual/ai_discovered）；`url` **和** `website_url`（重复列：`eventInsert` 与编辑页写两列同值；AI 导入和队列批准只写 `website_url`，`url` 为空。读取时用 `website_url ?? url`）；`metadata.search`（导入的完整搜索结果，含 `editionKey`/`seriesKey`）；`share_token`/`share_expires_at`；预算与目标/实际线索、收入；`deleted_at`（部分代码遵守）；时间戳是 `timestamp without time zone`，**无 updated_at 触发器** |
 | `tasks` | 活动任务 | `event_id` 必填（级联删除）；`assigned_to`（→ users，所有权键）；`status` CHECK：draft/pending/in_progress/review/done/archived；`priority`：low/medium/high/urgent；`payment_status`：unpaid/partial/paid；`due_date`、`estimated_cost`、`actual_cost`、`vendor_company`、`contact_person`、`completed_at`、`archived_at`；`description` 内嵌 module/reminder 标记 |
 | `task_checklist_items` | 任务清单 | `task_id`、`title`、`is_completed`、`position` |
 | `task_collaborators` | 任务协作者 | `task_id`、`user_id`、`role`（UI 未使用） |
@@ -446,6 +446,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 - **汇总都在 `lib/my-events/history.ts`**（`tests/my-events.test.ts` 覆盖）：`editionSummary` / `seriesSummary`。金额一律换成「分」按币种分别相加，不同币种不合并；没填金额的住宿不计入合计并单独提示（未知不是 0）；取消的人不计人数和住宿；每条线索成本只在有线索数、单一币种且没有未知金额时才给。
 - **补录**：`components/my-events/history-dialogs.tsx`（参加人、住宿、复盘）。保存一条 demo 记录会把 `is_demo` 清掉，变成真实记录。费用仍在展会库详情页的参与面板里编辑。
 - **demo 标记**：任何含 `is_demo` 行的届次、展会和合计旁都显示 Demo 徽标和说明条，改界面时不要去掉。
+- **参与方式只有一个事实来源**（迁移 `20261211030000_sync_engagement.sql`）：以 `company_participations.participation_type` 为准，`events.engagement_type` 是它的镜像。活动和参与记录通过 `event_id` 或该届的 `legacy_event_id` 关联；改任一边，触发器把另一边改成对应值（sponsor↔Sponsor、exhibitor↔Exhibit、attendee↔Attend、speaker↔Speaking、watching↔Follow）。规则：declined / withdrawn / not_pursued 在活动上显示 Follow，活动改成 Follow 不会把这三种改回 watching；没标参与方式的活动不会因为进了展会库就被标成 Follow；活动改成参加类型而记录没有负责人时，负责人取操作者（无会话时写 `Not assigned`）；「Add to Library」新建的记录沿用活动已有的参与方式。`align_event_engagement()`（仅 service role）按参与记录修正已有活动，2026-12-11 上线时修正了 16 场。写入后前端用 `refreshEventData` 一并刷新 `['atlas']` 和 `['my-events']`。
 - 没做的：出差申请批准后自动加入参加人名单（`trip_request_id` 字段已留）；出差实际花费没有并入合计（付款人以外的人看不到全部出差记录，合计会因人而异）；参与方式仍在展会库里改。
 - `npm run db:types` 在 Windows 上会失败并把 `src/types/database.ts` 清空（找不到 `supabase` 命令）；用 `npx supabase gen types typescript --linked --schema public` 先写到临时文件再覆盖。
 
