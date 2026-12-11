@@ -1,3 +1,6 @@
+// Generated from the production schema with `npm run db:types`. Do not edit by hand.
+// Not yet wired into the Supabase clients: new code can use Tables<'name'> / TablesInsert<'name'>;
+// existing modules move over one at a time (see the handbook, F06).
 export type Json =
   | string
   | number
