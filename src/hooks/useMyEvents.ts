@@ -5,6 +5,7 @@ import {
     deleteStay,
     fetchHistoryList,
     fetchHistorySeries,
+    fetchTravelTotals,
     saveAttendee,
     saveReview,
     saveStay,
@@ -19,6 +20,11 @@ export function useHistoryList() {
 }
 export function useHistorySeries(id: string) {
     return useQuery({ queryKey: ['my-events', 'series', id], queryFn: () => fetchHistorySeries(id), enabled: !!id })
+}
+
+/** Approved travel per event year, added up for the whole company. */
+export function useTravelTotals() {
+    return useQuery({ queryKey: ['my-events', 'travel-totals'], queryFn: fetchTravelTotals, staleTime: 60_000 })
 }
 
 /** Every write refreshes My Events, the library (costs are edited there) and the event views. */

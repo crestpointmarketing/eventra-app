@@ -59,7 +59,10 @@ export interface HistoryCost {
     amount: number
     currency: string
     vendor: string | null
+    contract_status?: string | null
     payment_status: PaymentStatus
+    invoice_number?: string | null
+    notes?: string | null
     is_demo: boolean
 }
 export interface HistoryParticipation {
@@ -70,8 +73,11 @@ export interface HistoryParticipation {
     package_name: string | null
     booth_number: string | null
     outcome: string | null
+    lead_capture_method: string | null
     decision_notes: string | null
+    relevance_score: number | null
     event_id: string | null
+    updated_at: string
     costs: HistoryCost[]
     attendees: Attendee[]
     review: Review | null

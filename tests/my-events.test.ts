@@ -23,7 +23,7 @@ const person = (name: string, over: Partial<Attendee> = {}): Attendee => ({
 })
 const participation = (over: Partial<HistoryParticipation> = {}): HistoryParticipation => ({
     id: 'p', participation_type: 'exhibitor', stage: 'completed', owner_names: 'Owner', package_name: null, booth_number: null, outcome: null,
-    decision_notes: null, event_id: null, costs: [], attendees: [], review: null, ...over,
+    lead_capture_method: null, decision_notes: null, relevance_score: null, event_id: null, updated_at: '2026-12-01T00:00:00Z', costs: [], attendees: [], review: null, ...over,
 })
 const edition = (year: number, p: HistoryParticipation | null, over: Partial<HistoryEdition> = {}): HistoryEdition => ({
     id: `e${year}`, name: `Ai4 ${year}`, year, start_date: `${year}-08-11`, end_date: `${year}-08-13`, date_precision: 'exact', status: 'announced',
