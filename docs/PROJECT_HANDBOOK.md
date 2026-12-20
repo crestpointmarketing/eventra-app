@@ -384,7 +384,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 **页面**
 - `/library`（`app/(dashboard)/library/page.tsx`）：Upcoming / Past / Dates TBA / All 标签；搜索、参与情况、类别、年份、「缺必填信息」「有待审核更新」筛选；筛选写在 URL（`lib/atlas/filter.ts`）。
-- `/library/[id]`：一届展会的全部信息。有数据的分组显示成卡片，没有数据的分组合成一行「Not collected yet」。右侧是公司层（`participation-panel.tsx`：参与方式、阶段、费用，管理员才显示删除）和主办方联系人。编辑展会信息用 `edition-edit-dialog.tsx`（系列字段对所有届生效，会明确提示）。
+- `/library/[id]`：一届展会的全部信息。有数据的分组显示成卡片，没有数据的分组合成一行「Not collected yet」。右侧是一张只读的公司卡片（`participation-panel.tsx`：是否有记录、负责人、费用合计，链接到 My Events 编辑）和主办方联系人。编辑展会信息用 `edition-edit-dialog.tsx`（系列字段对所有届生效，会明确提示）。
 
 **两条数据来源，规则相同：每个值都必须逐字引用原文**（`lib/atlas/extraction.ts`）
 1. **上传资料**（`documents-section.tsx` → `POST /api/atlas/documents/[id]/parse`）：文件存私有桶 `atlas-documents`（25MB；PDF/Word/Excel/txt/eml/图片）；同一届重复上传同一文件会提示（按 sha256）。合同、发票、平面图和图片只存不读。读取 = `document-text.ts` 抽文本（PDF 带 `[[page N]]` 页码）→ gpt-4o-mini 严格结构化输出（`EXTRACTION_JSON_SCHEMA`）→ `parseRawExtraction` 逐项校验 → `verifyExtraction` 核对引用。结果存 `edition_documents.extraction`，状态 `review`，**人工勾选后**由 RPC `apply_atlas_document` 一次性写入（全有或全无，只能一次）。
@@ -408,7 +408,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 - Eventra 里标为参展/赞助但追踪表没有记录的 13 场，参与记录是 `watching` 并在决策备注里写明「待确认」。
 
 **展会库与 My Events 的分工（2026-12-11 定）**
-- 展会库只放展会本身历年的客观信息，不绑定任何公司；My Events 是公司层：历年是否参加、费用、住宿、谁参加、复盘。页面尚未按此改完（展会库详情页右侧仍有公司参与面板）。
+- 展会库只放展会本身历年的客观信息，不绑定任何公司；My Events 是公司层：历年是否参加、费用、住宿、谁参加、复盘。展会库详情页右侧只留一张只读卡片链接到 My Events，公司数据的编辑都在 My Events。
 - `company_participations` / `participation_costs` 还没有 `organization_id`（`edition_id` 全局唯一），第二家公司接入前要改。
 - demo 数据：`supabase/demo/participation_history_demo.sql` 手工执行，只填还没有记录的参与，全部 `is_demo = true`、名字以 `(demo)` 结尾；文件头有清除语句。界面显示这些行时必须标出 Demo。
 
@@ -444,7 +444,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 单位是展会系列，不是某一届。数据来自一条查询（`lib/api/my-events.ts` 的 `SELECT`）：系列 → 各届 → 公司参与 → 费用、参加人（含住宿）、复盘。
 
 - **汇总都在 `lib/my-events/history.ts`**（`tests/my-events.test.ts` 覆盖）：`editionSummary` / `seriesSummary`。金额一律换成「分」按币种分别相加，不同币种不合并；没填金额的住宿不计入合计并单独提示（未知不是 0）；取消的人不计人数和住宿；每条线索成本只在有线索数、单一币种且没有未知金额时才给。
-- **补录**：`components/my-events/history-dialogs.tsx`（参加人、住宿、复盘）。保存一条 demo 记录会把 `is_demo` 清掉，变成真实记录。费用仍在展会库详情页的参与面板里编辑。
+- **补录**：`components/my-events/history-dialogs.tsx`（参加人、住宿、复盘）。保存一条 demo 记录会把 `is_demo` 清掉，变成真实记录。**参与方式和费用也在这里编辑**（`components/my-events/participation-dialogs.tsx` 的 `ParticipationDialog` / `CostDialog`，2026-12-19 从展会库搬来）：有记录的年份在 Decision 旁点 Edit、Costs 旁点 Add cost；没记录的年份点「Track this year」。展会库详情页右侧的 `participation-panel.tsx` 现在只读，只显示是否有记录、负责人、费用合计和去 My Events 的链接。
 - **demo 标记**：任何含 `is_demo` 行的届次、展会和合计旁都显示 Demo 徽标和说明条，改界面时不要去掉。
 - **参与方式只有一个事实来源**（迁移 `20261211030000_sync_engagement.sql`）：以 `company_participations.participation_type` 为准，`events.engagement_type` 是它的镜像。活动和参与记录通过 `event_id` 或该届的 `legacy_event_id` 关联；改任一边，触发器把另一边改成对应值（sponsor↔Sponsor、exhibitor↔Exhibit、attendee↔Attend、speaker↔Speaking、watching↔Follow）。规则：declined / withdrawn / not_pursued 在活动上显示 Follow，活动改成 Follow 不会把这三种改回 watching；没标参与方式的活动不会因为进了展会库就被标成 Follow；活动改成参加类型而记录没有负责人时，负责人取操作者（无会话时写 `Not assigned`）；「Add to Library」新建的记录沿用活动已有的参与方式。`align_event_engagement()`（仅 service role）按参与记录修正已有活动，2026-12-11 上线时修正了 16 场。写入后前端用 `refreshEventData` 一并刷新 `['atlas']` 和 `['my-events']`。
 - **导出**（My Events 列表、展会档案页、展会库列表右上角的 Export）：先筛选，可再勾选行；没勾选就导出当前显示的全部，被筛掉的行即使之前勾过也不导出。格式 Excel（`lib/export-file.ts` 的 `downloadWorkbook`）或 Markdown。内容由纯函数生成，`tests/export.test.ts` 覆盖：
@@ -459,7 +459,10 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
   - **写入**：RPC `apply_history_import(p_file_name, p_items)`，仅本公司管理员，全有或全无。**不覆盖已有记录**：相同的费用（名称+金额+币种）、已有的人和住宿跳过；已有复盘只填空字段；参与方式与文件不一致时默认保留现有的，勾选才改。有真实数据写入的展会，其 demo 占位行会被删除。每行备注里写明来源（文件名、工作表、行号）。
   - **撤销**：每次导入记在 `history_imports`，写入的行带 `import_id`。`undo_history_import(p_import)` 删除该次导入新增的费用、人（连同住宿）、复盘，以及因此变空的参与记录和没人动过的新建届次/展会。填进已有复盘的字段和改过的参与方式不会还原。
   - 还没做：PDF / Word 等非表格资料的导入；在单个展会档案页或新建展会时上传；公共信息（日期、地点）目前只用于新建届次，不会更新展会库已有届次。
-- 没做的：出差申请批准后自动加入参加人名单（`trip_request_id` 字段已留）；出差实际花费没有并入合计（付款人以外的人看不到全部出差记录，合计会因人而异）；参与方式仍在展会库里改。
+- **出差并入档案**（迁移 `20261219010000_trips_join_history.sql`）：
+  - 触发器 `trip_joins_history`：出差申请批准时，把出差人加进该届的参加人名单（关联成员和 `trip_request_id`，角色按出差目的：booth → Booth staff、speaking → Speaker，其余 Attendee）；该届还没有公司记录就新建一条 `attendee`，负责人是出差人。名单里已有同一个人（按成员或同名）就关联到那一行，不重复加。批准后又取消 / 退回 / 撤回的，名单上状态仍是 Planned 的改成 Did not go，已标 Attended 的不动。**任何冲突都不会挡住审批**（同名冲突时名单保持原样）。
+  - 函数 `edition_travel_totals()`：按届、按币种返回本公司已批准出差的笔数、计划金额、已订/已付的实际金额、未定价项数。成员看不到别人的出差申请，所以只给合计，不含出差人和明细。档案页 Costs 下方单独显示一行，**不并入 Total recorded**：出差里的酒店可能同时被手工录成住宿，并进去会重复计算。
+- 没做的：出差金额并入合计（要先解决与手工住宿记录的重复）。
 - `npm run db:types` 在 Windows 上会失败并把 `src/types/database.ts` 清空（找不到 `supabase` 命令）；用 `npx supabase gen types typescript --linked --schema public` 先写到临时文件再覆盖。
 
 ---

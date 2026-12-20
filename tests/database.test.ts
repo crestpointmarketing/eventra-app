@@ -513,6 +513,18 @@ test('trip requests: supervisor approval, payer booking, company isolation', asy
         await db.query("SELECT public.decide_trip_request($1,1,'approved','OK')", [trip.id])
         await assert.rejects(db.query("SELECT public.decide_trip_request($1,1,'approved')", [trip.id]), /not waiting for a decision/)
 
+        // Approval puts the traveler on the event's list for that year, creating the company's record when there was none.
+        const listed = (await db.query<{ user_id: string; role: string; status: string; trip_request_id: string; participation_type: string; owner_id: string }>(
+            'SELECT a.user_id, a.role, a.status, a.trip_request_id, p.participation_type, p.owner_id FROM public.participation_attendees a JOIN public.company_participations p ON p.id = a.participation_id WHERE p.edition_id=$1', [edition])).rows
+        assert.deepEqual(listed, [{ user_id: traveler, role: 'attendee', status: 'planned', trip_request_id: trip.id, participation_type: 'attendee', owner_id: traveler }])
+        // Any member sees what travel adds up to for the event, without seeing anyone's request; another company sees nothing.
+        await asUser(db, payer)
+        assert.equal((await db.query('SELECT * FROM public.trip_requests')).rows.length, 0)
+        const travel = (await db.query<{ edition_id: string; currency: string; trips: number; planned_minor: string; actual_minor: string; unpriced: number }>('SELECT * FROM public.edition_travel_totals()')).rows
+        assert.deepEqual(travel.map((t) => [t.edition_id, t.currency, t.trips, Number(t.planned_minor), Number(t.actual_minor), t.unpriced]), [[edition, 'USD', 1, 318500, 0, 0]])
+        await asUser(db, stranger)
+        assert.equal((await db.query('SELECT * FROM public.edition_travel_totals()')).rows.length, 0)
+
         await asUser(db, traveler)
         assert.equal((await db.query('UPDATE public.organizations SET payer_user_id=$1', [traveler])).affectedRows, 0)
         await asUser(db, admin)
@@ -533,6 +545,9 @@ test('trip requests: supervisor approval, payer booking, company isolation', asy
         assert.equal(after.find((r) => r.id === ticket)?.booking_status, 'booked')
         assert.equal(after.find((r) => r.id === hotel)?.booking_status, 'cancelled')
         assert.equal((await db.query<{ status: string }>('SELECT status FROM public.trip_requests WHERE id=$1', [trip.id])).rows[0].status, 'cancelled')
+        // A cancelled trip marks the person as not going, and its money leaves the event's travel total.
+        assert.equal((await db.query<{ status: string }>('SELECT status FROM public.participation_attendees WHERE trip_request_id=$1', [trip.id])).rows[0].status, 'cancelled')
+        assert.equal((await db.query('SELECT * FROM public.edition_travel_totals()')).rows.length, 0)
         // A new request for the same edition is allowed once the old one is cancelled, but only one live one.
         await db.query('INSERT INTO public.trip_requests(edition_id) VALUES($1)', [edition])
         await assert.rejects(db.query('INSERT INTO public.trip_requests(edition_id) VALUES($1)', [edition]), /duplicate key/)

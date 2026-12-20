@@ -8,8 +8,8 @@ import type { AttendeeRole, AttendeeStatus, GoAgain, HistoryEdition, HistorySeri
 
 const SELECT = `id,name,organizer,categories,description,website_url,
 editions:event_editions(id,name,year,start_date,end_date,date_precision,status,city,country,attendance_mode,
-  participation:company_participations(id,participation_type,stage,owner_names,package_name,booth_number,outcome,decision_notes,event_id,
-    costs:participation_costs(id,item,amount,currency,vendor,payment_status,is_demo),
+  participation:company_participations(id,participation_type,stage,owner_names,package_name,booth_number,outcome,lead_capture_method,decision_notes,relevance_score,event_id,updated_at,
+    costs:participation_costs(id,item,amount,currency,vendor,contract_status,payment_status,invoice_number,notes,is_demo),
     attendees:participation_attendees(id,participation_id,user_id,name,role,status,trip_request_id,notes,is_demo,
       stays:attendee_stays(id,attendee_id,hotel_name,edition_hotel_id,check_in,check_out,occupants,nightly_rate_minor,total_minor,currency,confirmation_number,notes,is_demo)),
     reviews:participation_reviews(id,participation_id,rating,go_again,leads_captured,meetings_held,pipeline_minor,currency,went_well,to_improve,summary,is_demo)))`.replace(/\s+/g, '')
@@ -54,6 +54,18 @@ export async function fetchHistorySeries(id: string): Promise<HistorySeries | nu
     const { data, error } = await createClient().from('event_series').select(SELECT).eq('id', id).maybeSingle()
     if (error) throw new Error('This event could not be loaded. Refresh to try again.')
     return data ? shape(data) : null
+}
+
+export interface TravelTotal { edition_id: string; currency: string; trips: number; planned_minor: number; actual_minor: number; unpriced: number }
+
+/**
+ * Approved trips per event year, as totals only. A member cannot read colleagues' trip
+ * requests, so the database adds them up; an empty list when that is not available.
+ */
+export async function fetchTravelTotals(): Promise<TravelTotal[]> {
+    const { data, error } = await (createClient() as any).rpc('edition_travel_totals')
+    if (error || !Array.isArray(data)) return []
+    return data.map((r: any) => ({ edition_id: r.edition_id, currency: r.currency, trips: Number(r.trips), planned_minor: Number(r.planned_minor ?? 0), actual_minor: Number(r.actual_minor ?? 0), unpriced: Number(r.unpriced ?? 0) }))
 }
 
 // --------------------------------------------------------------- writes ----

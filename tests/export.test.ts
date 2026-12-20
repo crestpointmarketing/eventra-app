@@ -11,7 +11,7 @@ const series: HistorySeries[] = [{
         {
             id: 'e26', name: 'Ai4 2026', year: 2026, start_date: '2026-08-11', end_date: '2026-08-13', date_precision: 'exact', status: 'completed', city: 'Las Vegas', country: 'USA', attendance_mode: 'in_person',
             participation: {
-                id: 'p', participation_type: 'exhibitor', stage: 'completed', owner_names: 'Dana', package_name: 'Silver', booth_number: '412', outcome: null, decision_notes: 'Line one\nline two', event_id: null,
+                id: 'p', participation_type: 'exhibitor', stage: 'completed', owner_names: 'Dana', package_name: 'Silver', booth_number: '412', outcome: null, lead_capture_method: null, decision_notes: 'Line one\nline two', relevance_score: null, event_id: null, updated_at: '2026-12-01T00:00:00Z',
                 costs: [
                     { id: 'c1', item: 'Silver | package', amount: 14000, currency: 'USD', vendor: 'CloserStill', payment_status: 'paid', is_demo: false },
                     { id: 'c2', item: 'Placeholder fee', amount: 4000, currency: 'USD', vendor: null, payment_status: 'unknown', is_demo: true },

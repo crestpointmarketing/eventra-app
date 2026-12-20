@@ -3,12 +3,15 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { BedDouble, CalendarDays, ExternalLink, Library, MapPin, Pencil, Plane, Plus, Star, Trash2 } from 'lucide-react'
-import { useDeleteAttendee, useDeleteStay } from '@/hooks/useMyEvents'
+import { useDeleteCost } from '@/hooks/useAtlas'
+import { useIsAdmin } from '@/hooks/useIsAdmin'
+import { useDeleteAttendee, useDeleteStay, useTravelTotals } from '@/hooks/useMyEvents'
 import { ParticipationBadge } from '@/components/atlas/atlas-badges'
 import { AttendeeDialog, ReviewDialog, StayDialog } from '@/components/my-events/history-dialogs'
+import { CostDialog, ParticipationDialog } from '@/components/my-events/participation-dialogs'
 import { Button } from '@/components/ui/button'
 import { formatDateOnly } from '@/lib/date-only'
-import { PAYMENT_LABELS, editionDateLabel, editionLocationLabel, editionTiming, formatMoney } from '@/lib/atlas/types'
+import { PAYMENT_LABELS, STAGE_LABELS, TOOK_PART, editionDateLabel, editionLocationLabel, editionTiming, formatMoney } from '@/lib/atlas/types'
 import { formatMinor } from '@/lib/trips/plan'
 import {
     ATTENDEE_STATUS_LABELS,
@@ -18,6 +21,7 @@ import {
     moneyLabel,
     stayNights,
     type Attendee,
+    type HistoryCost,
     type HistoryEdition,
     type Review,
     type Stay,
@@ -69,6 +73,11 @@ export function EditionHistory({ edition, today }: { edition: HistoryEdition; to
     const [attendeeDialog, setAttendeeDialog] = useState<{ attendee: Attendee | null } | null>(null)
     const [stayDialog, setStayDialog] = useState<{ attendee: Attendee; stay: Stay | null } | null>(null)
     const [reviewDialog, setReviewDialog] = useState(false)
+    const [participationDialog, setParticipationDialog] = useState(false)
+    const [costDialog, setCostDialog] = useState<{ cost: HistoryCost | null } | null>(null)
+    const removeCost = useDeleteCost()
+    const { data: isAdmin } = useIsAdmin()
+    const travel = (useTravelTotals().data ?? []).filter((t) => t.edition_id === edition.id)
     const review: Review | null = p?.review ?? null
     const total = moneyLabel(summary.total)
 
@@ -95,15 +104,16 @@ export function EditionHistory({ edition, today }: { edition: HistoryEdition; to
             </header>
 
             {!p ? (
-                <p className="p-5 text-sm text-muted-foreground">
-                    No record for this year.{' '}
-                    <Link href={`/library/${edition.id}`} className="font-medium text-indigo-700 hover:underline dark:text-indigo-300">Open the event</Link> to note whether your company goes; people, lodging and the review can be added here afterwards.
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+                    <p className="text-sm text-muted-foreground">No record for this year. Track it to note whether your company goes, then add costs, people and the review.</p>
+                    <Button size="sm" onClick={() => setParticipationDialog(true)}><Plus className="mr-1.5 h-3.5 w-3.5" />Track this year</Button>
+                </div>
             ) : (
                 <div className="grid gap-6 p-5 lg:grid-cols-2">
                     <div className="space-y-6">
-                        <Section title="Decision">
+                        <Section title="Decision" action={<Button size="sm" variant="ghost" onClick={() => setParticipationDialog(true)}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>}>
                             <dl className="space-y-1.5 text-sm">
+                                {TOOK_PART.includes(p.participation_type) && <div className="flex gap-2"><dt className="w-24 shrink-0 text-muted-foreground">Stage</dt><dd>{STAGE_LABELS[p.stage]}</dd></div>}
                                 {p.owner_names && <div className="flex gap-2"><dt className="w-24 shrink-0 text-muted-foreground">Owners</dt><dd>{p.owner_names}</dd></div>}
                                 {(p.package_name || p.booth_number) && <div className="flex gap-2"><dt className="w-24 shrink-0 text-muted-foreground">Package</dt><dd>{[p.package_name, p.booth_number && `Booth ${p.booth_number}`].filter(Boolean).join(' · ')}</dd></div>}
                                 {p.decision_notes && <div className="flex gap-2"><dt className="w-24 shrink-0 text-muted-foreground">Notes</dt><dd className="whitespace-pre-line">{p.decision_notes}</dd></div>}
@@ -117,7 +127,7 @@ export function EditionHistory({ edition, today }: { edition: HistoryEdition; to
                             )}
                         </Section>
 
-                        <Section title="Costs" action={<Link href={`/library/${edition.id}`} className="text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-300">Edit costs</Link>}>
+                        <Section title="Costs" action={<Button size="sm" variant="ghost" onClick={() => setCostDialog({ cost: null })}><Plus className="mr-1 h-3.5 w-3.5" />Add cost</Button>}>
                             {p.costs.length === 0 && summary.lodging.length === 0 ? (
                                 <p className="text-sm text-muted-foreground">No costs recorded.</p>
                             ) : (
@@ -126,9 +136,19 @@ export function EditionHistory({ edition, today }: { edition: HistoryEdition; to
                                         <li key={c.id} className="flex items-start justify-between gap-3 py-1.5">
                                             <span className="min-w-0">
                                                 <span className="break-words">{c.item}</span>{c.is_demo && <DemoBadge className="ml-1.5" />}
-                                                <span className="block text-xs text-muted-foreground">{[c.vendor, PAYMENT_LABELS[c.payment_status]].filter(Boolean).join(' · ')}</span>
+                                                <span className="block text-xs text-muted-foreground">{[c.vendor, PAYMENT_LABELS[c.payment_status], c.invoice_number && `Invoice ${c.invoice_number}`].filter(Boolean).join(' · ')}</span>
+                                                {c.notes && <span className="block text-xs text-muted-foreground">{c.notes}</span>}
                                             </span>
-                                            <span className="shrink-0 tabular-nums">{formatMoney(c.amount, c.currency)}</span>
+                                            <span className="flex shrink-0 items-center gap-0.5">
+                                                <span className="mr-1 tabular-nums">{formatMoney(c.amount, c.currency)}</span>
+                                                <button type="button" className={iconButton} aria-label={`Edit ${c.item}`} onClick={() => setCostDialog({ cost: c })}><Pencil className="h-3.5 w-3.5" /></button>
+                                                {isAdmin && (
+                                                    <button type="button" className={dangerButton} aria-label={`Delete ${c.item}`} disabled={removeCost.isPending}
+                                                        onClick={() => { if (window.confirm(`Delete "${c.item}" (${formatMoney(c.amount, c.currency)})? This cannot be undone.`)) removeCost.mutate(c.id) }}>
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
+                                            </span>
                                         </li>
                                     ))}
                                     {summary.lodging.length > 0 && (
@@ -142,6 +162,13 @@ export function EditionHistory({ edition, today }: { edition: HistoryEdition; to
                             {total && (
                                 <p className="flex justify-between border-t border-border pt-2 text-sm font-semibold"><span>Total recorded</span><span className="tabular-nums">{total}</span></p>
                             )}
+                            {travel.map((t) => (
+                                <p key={t.currency} className="rounded-lg bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                                    <Plane className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
+                                    Approved travel: {t.trips} {t.trips === 1 ? 'trip' : 'trips'}, {formatMinor(t.planned_minor, t.currency)} planned{t.actual_minor > 0 && <>, {formatMinor(t.actual_minor, t.currency)} booked or paid so far</>}
+                                    {t.unpriced > 0 && <>, {t.unpriced} {t.unpriced === 1 ? 'item' : 'items'} not priced</>}. Shown separately and not in the total: a trip&apos;s hotel may also be recorded as a stay.
+                                </p>
+                            ))}
                             {summary.unknownAmounts > 0 && (
                                 <p className="text-xs text-amber-700 dark:text-amber-300">{summary.unknownAmounts} {summary.unknownAmounts === 1 ? 'stay has' : 'stays have'} no amount yet and {summary.unknownAmounts === 1 ? 'is' : 'are'} not in the total.</p>
                             )}
@@ -226,6 +253,8 @@ export function EditionHistory({ edition, today }: { edition: HistoryEdition; to
                 </div>
             )}
 
+            {participationDialog && <ParticipationDialog open onOpenChange={setParticipationDialog} editionId={edition.id} participation={p} />}
+            {p && costDialog && <CostDialog open onOpenChange={(o) => { if (!o) setCostDialog(null) }} participationId={p.id} cost={costDialog.cost ? { contract_status: null, invoice_number: null, notes: null, ...costDialog.cost } : null} />}
             {p && attendeeDialog && <AttendeeDialog open onOpenChange={(o) => { if (!o) setAttendeeDialog(null) }} participationId={p.id} attendee={attendeeDialog.attendee} past={past} />}
             {p && stayDialog && <StayDialog open onOpenChange={(o) => { if (!o) setStayDialog(null) }} attendee={stayDialog.attendee} stay={stayDialog.stay} editionId={edition.id} />}
             {p && reviewDialog && <ReviewDialog open onOpenChange={setReviewDialog} participationId={p.id} review={review} editionName={edition.name} />}

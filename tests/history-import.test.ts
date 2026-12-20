@@ -129,7 +129,7 @@ test('a plan adds only what is missing and waits for every decision', () => {
     const shape = sheetShape(tracker)
     const [himss, ai4] = readEvents([{ sheet: tracker, columns: guessColumns(shape.headers, shape.samples) }])
     const existing: HistoryParticipation = {
-        id: 'p', participation_type: 'attendee', stage: 'completed', owner_names: 'Owner', package_name: null, booth_number: null, outcome: null, decision_notes: null, event_id: null,
+        id: 'p', participation_type: 'attendee', stage: 'completed', owner_names: 'Owner', package_name: null, booth_number: null, outcome: null, lead_capture_method: null, decision_notes: null, relevance_score: null, event_id: null, updated_at: '2026-12-01T00:00:00Z',
         costs: [{ id: 'c1', item: 'booth fee', amount: 12000, currency: 'USD', vendor: null, payment_status: 'paid', is_demo: false }, { id: 'c2', item: 'Demo', amount: 5, currency: 'USD', vendor: null, payment_status: 'unknown', is_demo: true }],
         attendees: [{ id: 'a1', participation_id: 'p', user_id: null, name: 'ana li', role: 'attendee', status: 'attended', trip_request_id: null, notes: null, is_demo: false, stays: [] }],
         review: { id: 'r', participation_id: 'p', rating: 5, go_again: null, leads_captured: 70, meetings_held: null, pipeline_minor: null, currency: 'USD', went_well: null, to_improve: null, summary: null, is_demo: false },
