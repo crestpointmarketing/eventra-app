@@ -2,8 +2,10 @@
 
 import { use, useMemo } from 'react'
 import Link from 'next/link'
-import { ArrowLeft, ExternalLink, Globe, User } from 'lucide-react'
+import { ArrowLeft, ExternalLink, FileUp, Globe, User } from 'lucide-react'
 import { useHistorySeries } from '@/hooks/useMyEvents'
+import { useIsAdmin } from '@/hooks/useIsAdmin'
+import { Button } from '@/components/ui/button'
 import { ParticipationBadge } from '@/components/atlas/atlas-badges'
 import { DemoBadge, EditionHistory, Rating } from '@/components/my-events/edition-history'
 import { ExportMenu, type ExportFormat } from '@/components/export-menu'
@@ -29,6 +31,7 @@ export default function MyEventHistoryPage({ params }: { params: Promise<{ id: s
     const { id } = use(params)
     const { data: series, isLoading, isError, refetch, isFetching } = useHistorySeries(id)
     const today = localDateKey()
+    const { data: isAdmin } = useIsAdmin()
     const editions = useMemo(() => newestFirst(series?.editions ?? []), [series])
     const summary = useMemo(() => (series ? seriesSummary(series, today) : null), [series, today])
 
@@ -80,7 +83,10 @@ export default function MyEventHistoryPage({ params }: { params: Promise<{ id: s
             <header className="space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                     <h1 className="flex min-w-0 flex-wrap items-center gap-2 break-words text-2xl font-semibold sm:text-3xl">{series.name}{summary.hasDemo && <DemoBadge />}</h1>
-                    <ExportMenu what={`${series.name}, all years`} count={editions.length} demoAvailable={summary.hasDemo} onExport={exportHistory} />
+                    <div className="flex flex-wrap items-center gap-2">
+                        {isAdmin && <Button asChild variant="outline"><Link href={`/my-events/import?event=${series.id}`}><FileUp className="mr-1.5 h-4 w-4" aria-hidden="true" />Import documents</Link></Button>}
+                        <ExportMenu what={`${series.name}, all years`} count={editions.length} demoAvailable={summary.hasDemo} onExport={exportHistory} />
+                    </div>
                 </div>
                 <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
                     {series.organizer && <span className="inline-flex items-center gap-1.5"><User className="h-4 w-4" aria-hidden="true" />{series.organizer}</span>}
@@ -164,7 +170,7 @@ export default function MyEventHistoryPage({ params }: { params: Promise<{ id: s
             </section>
 
             <div className="space-y-4">
-                {editions.map((e) => <EditionHistory key={e.id} edition={e} today={today} />)}
+                {editions.map((e) => <EditionHistory key={e.id} edition={e} today={today} seriesId={series.id} />)}
             </div>
         </div>
     )
