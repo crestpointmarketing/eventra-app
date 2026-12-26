@@ -277,9 +277,12 @@ export function parseGoAgain(cell: Cell): GoAgain | null {
 
 // ------------------------------------------------------ rows into events --
 
-export interface Source { sheet: string; row: number }
+/** Where a value was read. A spreadsheet gives sheet and row; a document gives `label`: the page and the words quoted. */
+export interface Source { sheet: string; row: number; label?: string }
 export interface ImportCost { item: string; amount: number; currency: string | null; vendor: string | null; source: Source }
-export interface ImportStay { hotel_name: string; check_in: string | null; check_out: string | null; total: number | null; currency: string | null }
+export interface ImportStay { hotel_name: string; check_in: string | null; check_out: string | null; total: number | null; currency: string | null; source?: Source }
+/** One value read from a document, with the words that state it. Shown to the person before anything is written. */
+export interface Evidence { label: string; quote: string; page: number | null }
 export interface ImportReview {
     leads: number | null; meetings: number | null; pipeline: number | null; pipeline_currency: string | null
     rating: number | null; go_again: GoAgain | null; went_well: string | null; to_improve: string | null; summary: string | null
@@ -301,6 +304,12 @@ export interface ImportEvent {
     people: string[]
     /** Only when the rows name exactly one person: a stay belongs to a person. */
     stay: ImportStay | null
+    /** Stays a document ties to a named person, by lower-cased name. */
+    personStays?: Record<string, ImportStay>
+    /** Where each person was named, by lower-cased name. */
+    peopleSources?: Record<string, Source>
+    /** For values read from a document: the words they came from. */
+    evidence?: Evidence[]
     review: ImportReview
     sources: Source[]
     /** Things the person importing should know: values that could not be read or that disagree. */
@@ -546,6 +555,7 @@ export interface Plan {
     newPeople: number
     knownPeople: number
     stay: boolean
+    stays: number
     reviewFields: number
     /** The record says one thing, the file another. */
     typeConflict: { current: ParticipationType; file: ParticipationType } | null
@@ -570,7 +580,7 @@ export function planEvent(
     options: PlanOptions,
 ): Plan {
     const blockers: string[] = []
-    const plan: Plan = { item: null, blockers, newCosts: 0, duplicateCosts: 0, newPeople: 0, knownPeople: 0, stay: false, reviewFields: 0, typeConflict: null, replacesDemo: false, writesNothing: false }
+    const plan: Plan = { item: null, blockers, newCosts: 0, duplicateCosts: 0, newPeople: 0, knownPeople: 0, stay: false, stays: 0, reviewFields: 0, typeConflict: null, replacesDemo: false, writesNothing: false }
     if (!target) blockers.push('Choose the library event this row is about, or skip it.')
     if (target?.kind === 'skip') return { ...plan, writesNothing: true }
     if (event.year === null && target?.kind !== 'edition') blockers.push('Enter the year.')
@@ -581,7 +591,7 @@ export function planEvent(
         plan.typeConflict = { current: existing.participation_type, file: event.participation_type }
     }
 
-    const source = (s: Source) => `Imported from ${options.fileName} (${s.sheet}, row ${s.row})`
+    const source = (s: Source | undefined) => (!s ? `Imported from ${options.fileName}` : `Imported from ${options.fileName} (${s.label ?? `${s.sheet}, row ${s.row}`})`).slice(0, 1900)
     const real = { costs: (existing?.costs ?? []).filter((c) => !c.is_demo), people: (existing?.attendees ?? []).filter((a) => !a.is_demo), review: existing?.review && !existing.review.is_demo ? existing.review : null }
 
     const costs: ImportItem['costs'] = []
@@ -600,16 +610,18 @@ export function planEvent(
     for (const name of event.people) {
         const known = real.people.find((a) => a.name.trim().toLowerCase() === name.toLowerCase())
         let stay: ImportItem['attendees'][number]['stay'] = null
-        if (event.stay && !(known?.stays ?? []).some((s) => s.hotel_name.trim().toLowerCase() === event.stay!.hotel_name.toLowerCase() && s.check_in === event.stay!.check_in)) {
-            const currency = event.stay.currency ?? options.currency
-            if (event.stay.total !== null && !currency) { if (!blockers.includes('Choose the currency of the amounts in this file.')) blockers.push('Choose the currency of the amounts in this file.') }
+        const theirs = event.personStays?.[name.toLowerCase()] ?? event.stay
+        if (theirs && !(known?.stays ?? []).some((s) => s.hotel_name.trim().toLowerCase() === theirs.hotel_name.toLowerCase() && s.check_in === theirs.check_in)) {
+            const currency = theirs.currency ?? options.currency
+            if (theirs.total !== null && !currency) { if (!blockers.includes('Choose the currency of the amounts in this file.')) blockers.push('Choose the currency of the amounts in this file.') }
             else {
-                stay = { hotel_name: event.stay.hotel_name, check_in: event.stay.check_in, check_out: event.stay.check_out, total_minor: event.stay.total === null ? null : minor(event.stay.total), currency: currency ?? 'USD', notes: source(event.sources[0]) }
+                stay = { hotel_name: theirs.hotel_name, check_in: theirs.check_in, check_out: theirs.check_out, total_minor: theirs.total === null ? null : minor(theirs.total), currency: currency ?? 'USD', notes: source(theirs.source ?? event.sources[0]) }
+                plan.stays++
                 plan.stay = true
             }
         }
         if (known) { plan.knownPeople++; if (!stay) continue } else plan.newPeople++
-        attendees.push({ name, role: 'attendee', status: past ? 'attended' : 'planned', notes: source(event.sources[0]), stay })
+        attendees.push({ name, role: 'attendee', status: past ? 'attended' : 'planned', notes: source(event.peopleSources?.[name.toLowerCase()] ?? event.sources[0]), stay })
     }
 
     const r = event.review

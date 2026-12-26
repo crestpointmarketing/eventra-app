@@ -6,6 +6,7 @@ import {
     type Cell, type ImportEvent, type LibrarySeries, type PlanOptions, type RawSheet,
 } from '../src/lib/my-events/import'
 import { parseCsv } from '../src/lib/my-events/import-file'
+import { verifyDocumentEvents } from '../src/lib/my-events/import-document'
 import type { HistoryParticipation } from '../src/lib/my-events/history'
 
 const HEAD = ['Event', 'Year', 'Dates', 'Type', 'Booth fee', 'Travel', 'Total cost', 'Attendees', 'Hotel', 'Leads', 'Go again?', 'Notes']
@@ -173,4 +174,99 @@ test('CSV files keep quoted commas and line breaks inside one cell', () => {
     assert.deepEqual(parseCsv('﻿Event,People,Cost\r\n"HIMSS, Global","Ana Li\nBo Chen","1,200"\r\n,,\r\nAi4,"say ""hi""",5\r\n'),
         [['Event', 'People', 'Cost'], ['HIMSS, Global', 'Ana Li\nBo Chen', '1,200'], ['Ai4', 'say "hi"', '5']])
     assert.deepEqual(parseCsv('Event;Cost\nHLTH;1,5'), [['Event', 'Cost'], ['HLTH', '1,5']])
+})
+
+// ------------------------------------------------------------- documents --
+
+const REPORT = `[[page 1]]
+Northwind Cloud post-show report
+HIMSS 2025 Global Health Conference, March 3-6, 2025, Las Vegas
+We exhibited with a 10x20 booth. Team on site: Ana Li, Bo Chen and Cy Diaz.
+We scanned 112 leads at the booth and held 14 scheduled meetings. Our 3 demo stations ran all day.
+Sales attributes roughly USD 480,000 of new pipeline to the show.
+What went well: Booth traffic was strongest on day two.
+[[page 2]]
+Exhibit space rental (10x20)   $18,500.00   paid to HIMSS
+Lead retrieval licence, 3 devices   USD 885.00
+Subtotal show services   $19,385.00
+Ana Li stayed at The Venetian Resort, check-in March 2, 2025, check-out March 7, 2025, folio total $1,645.20.
+Bo Chen and Cy Diaz shared a room at Treasure Island; total for the room $1,120.00.
+We will attend RSNA in Chicago next.`
+
+test('a document value is kept only when the words quoted for it are in the document and state it', () => {
+    const q = (value: unknown, quote: string) => ({ value, quote })
+    const blank = { year: null, start_date: null, end_date: null, participation: null, costs: [], people: [], stays: [], leads: null, meetings: null, pipeline: null, went_well: null, to_improve: null, notes: null }
+    const raw = {
+        summary: 'A post-show report.',
+        events: [
+            {
+                ...blank, name: 'HIMSS 2025 Global Health Conference', name_quote: 'HIMSS 2025 Global Health Conference, March 3-6, 2025, Las Vegas', year: 2025,
+                start_date: q('2025-03-03', 'March 3-6, 2025'), end_date: q('2025-03-09', 'March 3-6, 2025'),
+                participation: q('exhibitor', 'We exhibited with a 10x20 booth.'),
+                costs: [
+                    { item: 'Exhibit space rental (10x20)', amount: 18500, currency: 'USD', vendor: 'HIMSS', quote: 'Exhibit space rental (10x20)   $18,500.00   paid to HIMSS' },
+                    { item: 'Lead retrieval licence', amount: 885, currency: 'USD', vendor: 'Cvent', quote: 'Lead retrieval licence, 3 devices   USD 885.00' },
+                    // The amount is not the one written; the quote is not in the document; nothing was spent.
+                    { item: 'Exhibit space rental', amount: 15800, currency: null, vendor: null, quote: 'Exhibit space rental (10x20)   $18,500.00   paid to HIMSS' },
+                    { item: 'Electrical', amount: 900, currency: null, vendor: null, quote: 'Electrical service $900.00' },
+                    { item: 'Carpet', amount: 0, currency: null, vendor: null, quote: 'Subtotal show services   $19,385.00' },
+                ],
+                people: [
+                    { name: 'Ana Li', quote: 'Team on site: Ana Li, Bo Chen and Cy Diaz.' }, { name: 'Bo Chen', quote: 'Team on site: Ana Li, Bo Chen and Cy Diaz.' },
+                    // Not named in the words quoted.
+                    { name: 'Dana Wu', quote: 'Team on site: Ana Li, Bo Chen and Cy Diaz.' },
+                ],
+                stays: [
+                    { hotel_name: 'The Venetian Resort', guest: 'Ana Li', check_in: 'March 2, 2025', check_out: '2025-03-07', total: 1645.2, currency: 'USD', quote: 'Ana Li stayed at The Venetian Resort, check-in March 2, 2025, check-out March 7, 2025, folio total $1,645.20.' },
+                    { hotel_name: 'Treasure Island', guest: 'Bo Chen and Cy Diaz', check_in: null, check_out: null, total: 1120, currency: null, quote: 'Bo Chen and Cy Diaz shared a room at Treasure Island; total for the room $1,120.00.' },
+                    { hotel_name: 'Bellagio', guest: null, check_in: null, check_out: null, total: 1120, currency: null, quote: 'Bo Chen and Cy Diaz shared a room at Treasure Island; total for the room $1,120.00.' },
+                ],
+                leads: q(112, 'We scanned 112 leads at the booth'),
+                // 3 is written, but about demo stations, not meetings... and "demo" is a meeting word, so the number check alone must not pass a different number.
+                meetings: q(41, 'held 14 scheduled meetings'),
+                pipeline: { value: 480000, currency: 'USD', quote: 'Sales attributes roughly USD 480,000 of new pipeline to the show.' },
+                went_well: 'Booth traffic was strongest on day two.', to_improve: 'Book a corner booth next year.', notes: null,
+            },
+            // Named in the document, with nothing else stated: listed, with the year left for the person.
+            { ...blank, name: 'RSNA', name_quote: 'We will attend RSNA in Chicago next.', year: 2026, participation: q('attendee', 'We will attend RSNA in Chicago next.') },
+            // Not in the document at all.
+            { ...blank, name: 'Dreamforce 2025', name_quote: 'Dreamforce 2025 in San Francisco', year: 2025, costs: [{ item: 'Pass', amount: 2000, currency: 'USD', vendor: null, quote: 'Dreamforce pass USD 2,000' }] },
+        ],
+    }
+    const { events, dropped, summary } = verifyDocumentEvents(raw, REPORT, 'report.pdf')
+    assert.equal(summary, 'A post-show report.')
+    assert.deepEqual(events.map((e) => [e.name, e.year]), [['HIMSS Global Health Conference', 2025], ['RSNA', null]])
+    const [himss, rsna] = events
+
+    assert.deepEqual([himss.start_date, himss.end_date, himss.participation_type], ['2025-03-03', null, 'exhibitor'])
+    // "$" alone never decides the currency; a code written in the quote does. A vendor the document never names is not kept.
+    assert.deepEqual(himss.costs.map((c) => [c.item, c.amount, c.currency, c.vendor]), [
+        ['Exhibit space rental (10x20)', 18500, null, 'HIMSS'],
+        ['Lead retrieval licence', 885, 'USD', null],
+        ['Lodging – Treasure Island', 1120, null, 'Treasure Island'],
+    ])
+    assert.equal(himss.costs[0].source.label, 'page 2: "Exhibit space rental (10x20)   $18,500.00   paid to HIMSS"')
+    assert.deepEqual(himss.people, ['Ana Li', 'Bo Chen'])
+    // One named guest: the stay is theirs. A shared room is a cost line, not anybody's stay.
+    assert.deepEqual(Object.keys(himss.personStays!), ['ana li'])
+    assert.deepEqual({ ...himss.personStays!['ana li'], source: undefined }, { hotel_name: 'The Venetian Resort', check_in: '2025-03-02', check_out: '2025-03-07', total: 1645.2, currency: null, source: undefined })
+    assert.deepEqual([himss.review.leads, himss.review.meetings, himss.review.pipeline, himss.review.pipeline_currency], [112, null, 480000, 'USD'])
+    assert.deepEqual([himss.review.went_well, himss.review.to_improve], ['Booth traffic was strongest on day two.', null])
+    assert.ok(himss.evidence!.some((e) => e.label === 'Leads: 112' && e.page === 1))
+
+    assert.equal(rsna.participation_type, 'attendee')
+    assert.deepEqual(rsna.issues, ['No year was found in the file for this event.'])
+    // end date, 3 costs, 1 person, the Bellagio stay, meetings, to_improve, RSNA's year, the Dreamforce event.
+    assert.equal(dropped, 10)
+
+    // The plan gives the stay to its guest and cites the document's words.
+    const plan = planEvent(himss, { kind: 'new_series' }, null, null, null, { ...options, fileName: 'report.pdf' })
+    assert.equal(plan.stays, 1)
+    const ana = plan.item!.attendees.find((a) => a.name === 'Ana Li')!
+    assert.deepEqual([ana.stay?.hotel_name, ana.stay?.total_minor, ana.stay?.currency], ['The Venetian Resort', 164520, 'USD'])
+    assert.equal(plan.item!.attendees.find((a) => a.name === 'Bo Chen')!.stay, null)
+    assert.match(plan.item!.costs[0].notes, /^Imported from report\.pdf \(page 2: "Exhibit space rental/)
+    assert.match(ana.notes, /^Imported from report\.pdf \(page 1: "Team on site/)
+
+    assert.deepEqual(verifyDocumentEvents(null, REPORT, 'x.pdf'), { events: [], dropped: 0, summary: null })
 })
