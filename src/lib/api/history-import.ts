@@ -1,6 +1,6 @@
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from '@/lib/api/pagination'
-import type { ColumnMap, ImportItem, LibrarySeries, SheetShape } from '@/lib/my-events/import'
+import type { ColumnMap, ImportEvent, ImportItem, LibrarySeries, SheetShape } from '@/lib/my-events/import'
 
 // Importing history writes through two database functions that check the caller is an
 // administrator and write everything or nothing. Their messages are written for people.
@@ -32,6 +32,23 @@ export async function suggestColumns(shapes: SheetShape[]): Promise<ColumnMap[] 
     } catch {
         return null
     }
+}
+
+export interface DocumentReading { events: ImportEvent[]; dropped: number; summary: string | null; truncated: boolean; pages: number | null }
+
+/** Sends one document to be read. Nothing is stored; the result is only what the document's own words support. */
+export async function readDocument(file: File): Promise<DocumentReading> {
+    const body = new FormData()
+    body.append('file', file)
+    let response: Response
+    try {
+        response = await fetch('/api/my-events/import/document', { method: 'POST', body })
+    } catch {
+        throw new Error('The file could not be sent. Check your connection and try again.')
+    }
+    const data = await response.json().catch(() => null)
+    if (!response.ok || !data || !Array.isArray(data.events)) throw new Error(typeof data?.error === 'string' ? data.error : 'The document could not be read. Try again.')
+    return data as DocumentReading
 }
 
 export interface ImportResult {
