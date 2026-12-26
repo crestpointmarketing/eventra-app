@@ -282,7 +282,7 @@ export interface Source { sheet: string; row: number; label?: string }
 export interface ImportCost { item: string; amount: number; currency: string | null; vendor: string | null; source: Source }
 export interface ImportStay { hotel_name: string; check_in: string | null; check_out: string | null; total: number | null; currency: string | null; source?: Source }
 /** One value read from a document, with the words that state it. Shown to the person before anything is written. */
-export interface Evidence { label: string; quote: string; page: number | null }
+export interface Evidence { label: string; quote: string; page: number | null; /** Which document, when several were read together. */ file?: string }
 export interface ImportReview {
     leads: number | null; meetings: number | null; pipeline: number | null; pipeline_currency: string | null
     rating: number | null; go_again: GoAgain | null; went_well: string | null; to_improve: string | null; summary: string | null
@@ -310,6 +310,8 @@ export interface ImportEvent {
     peopleSources?: Record<string, Source>
     /** For values read from a document: the words they came from. */
     evidence?: Evidence[]
+    /** The document states these things without naming the event they are for. `name` is only a label: a person says which event it is. */
+    unnamed?: boolean
     review: ImportReview
     sources: Source[]
     /** Things the person importing should know: values that could not be read or that disagree. */
@@ -321,6 +323,8 @@ export function baseName(name: string) {
     return name.replace(/\b(19|20)\d{2}\b/g, ' ').replace(/['’]\d{2}\b/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g, '').trim()
 }
 const nameKey = (name: string) => normalizeForMatch(baseName(name)).replace(/^the /, '').replace(/[^a-z0-9]+/g, ' ').trim()
+/** Whether two names are the same event once years, case and punctuation are set aside. */
+export const sameEventName = (a: string, b: string) => !!nameKey(a) && nameKey(a) === nameKey(b)
 
 const emptyReview = (): ImportReview => ({ leads: null, meetings: null, pipeline: null, pipeline_currency: null, rating: null, go_again: null, went_well: null, to_improve: null, summary: null })
 
@@ -520,9 +524,19 @@ export type Target =
 
 /** The first target to offer. Only an exact match is chosen for the person; the rest they confirm. */
 export function defaultTarget(event: ImportEvent, match: EventMatch): Target | null {
-    if (match.confidence !== 'exact' || !match.series || event.year === null) return null
-    if (match.edition) return { kind: 'edition', seriesId: match.series.id, editionId: match.edition.id }
-    return match.series.editions.some((e) => e.year === event.year) ? null : { kind: 'new_edition', seriesId: match.series.id }
+    if (match.confidence !== 'exact' || !match.series) return null
+    return seriesTarget(match.series, event.year)
+}
+
+/**
+ * Where a year of a known library event goes: its edition that year, or a new edition when the
+ * library has none. Null when the year is unknown or two editions share it (a person chooses).
+ */
+export function seriesTarget(series: LibrarySeries, year: number | null): Target | null {
+    if (year === null) return null
+    const same = series.editions.filter((e) => e.year === year)
+    if (same.length === 1) return { kind: 'edition', seriesId: series.id, editionId: same[0].id }
+    return same.length ? null : { kind: 'new_edition', seriesId: series.id }
 }
 
 export interface PlanOptions {
@@ -584,6 +598,8 @@ export function planEvent(
     if (!target) blockers.push('Choose the library event this row is about, or skip it.')
     if (target?.kind === 'skip') return { ...plan, writesNothing: true }
     if (event.year === null && target?.kind !== 'edition') blockers.push('Enter the year.')
+    // There is no event name to add to the library: the document gave none.
+    if (event.unnamed && target?.kind === 'new_series') blockers.push('Choose the library event this document is about.')
 
     const type = event.participation_type ?? chosenType
     if (!existing && !type) blockers.push('Say how the company took part.')
@@ -591,7 +607,8 @@ export function planEvent(
         plan.typeConflict = { current: existing.participation_type, file: event.participation_type }
     }
 
-    const source = (s: Source | undefined) => (!s ? `Imported from ${options.fileName}` : `Imported from ${options.fileName} (${s.label ?? `${s.sheet}, row ${s.row}`})`).slice(0, 1900)
+    // A document's source names its own file, so several documents read together are each cited correctly.
+    const source = (s: Source | undefined) => (!s ? `Imported from ${options.fileName}` : s.label ? `Imported from ${s.sheet} (${s.label})` : `Imported from ${options.fileName} (${s.sheet}, row ${s.row})`).slice(0, 1900)
     const real = { costs: (existing?.costs ?? []).filter((c) => !c.is_demo), people: (existing?.attendees ?? []).filter((a) => !a.is_demo), review: existing?.review && !existing.review.is_demo ? existing.review : null }
 
     const costs: ImportItem['costs'] = []

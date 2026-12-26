@@ -24,7 +24,14 @@ export async function POST(request: NextRequest) {
     // The form adds a little around the file itself.
     if (Number(request.headers.get('content-length') ?? 0) > MAX_IMPORT_DOCUMENT_BYTES + 64 * 1024) return fail('This file is larger than 4 MB.', 413)
     let file: FormDataEntryValue | null
-    try { file = (await request.formData()).get('file') } catch { return fail('The file could not be received. Try again.', 400) }
+    let named: FormDataEntryValue | null
+    try {
+        const form = await request.formData()
+        file = form.get('file')
+        named = form.get('event')
+    } catch { return fail('The file could not be received. Try again.', 400) }
+    // The event the administrator opened the import from, if any: one line of plain text.
+    const assumedEvent = typeof named === 'string' ? named.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200) || null : null
     if (!(file instanceof File) || file.size === 0) return fail('Choose a file to read.', 400)
     if (file.size > MAX_IMPORT_DOCUMENT_BYTES) return fail('This file is larger than 4 MB.', 413)
 
@@ -52,7 +59,7 @@ export async function POST(request: NextRequest) {
             temperature: 0,
             response_format: { type: 'json_schema', json_schema: { name: 'company_event_history', strict: true, schema: DOCUMENT_RESPONSE_SCHEMA } },
             max_tokens: 8000,
-            messages: buildDocumentPrompt({ fileName: file.name.slice(0, 200), text }),
+            messages: buildDocumentPrompt({ fileName: file.name.slice(0, 200), text, assumedEvent }),
         }, { feature: 'document_extraction', maxTokensCap: 8000 })
     } catch (error) {
         return fail(error instanceof Error ? error.message : 'The AI service is unavailable. Try again later.', 503)
@@ -66,6 +73,6 @@ export async function POST(request: NextRequest) {
             : 'The AI returned an unusable answer. Try reading the document again.', 502)
     }
     // Checked against the same text the model saw.
-    const reading = verifyDocumentEvents(raw, text, file.name.slice(0, 200))
+    const reading = verifyDocumentEvents(raw, text, file.name.slice(0, 200), assumedEvent)
     return NextResponse.json({ ...reading, truncated, pages: read.pages })
 }

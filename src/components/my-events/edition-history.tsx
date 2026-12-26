@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { BedDouble, CalendarDays, ExternalLink, Library, MapPin, Pencil, Plane, Plus, Star, Trash2 } from 'lucide-react'
+import { BedDouble, CalendarDays, ExternalLink, FileUp, Library, MapPin, Pencil, Plane, Plus, Star, Trash2 } from 'lucide-react'
 import { useDeleteCost } from '@/hooks/useAtlas'
 import { useIsAdmin } from '@/hooks/useIsAdmin'
 import { useDeleteAttendee, useDeleteStay, useTravelTotals } from '@/hooks/useMyEvents'
@@ -64,7 +64,7 @@ function Section({ title, action, children }: { title: string; action?: React.Re
 }
 
 /** One year of the company's history with an event: decision, money, people, lodging, review. */
-export function EditionHistory({ edition, today }: { edition: HistoryEdition; today: string }) {
+export function EditionHistory({ edition, today, seriesId }: { edition: HistoryEdition; today: string; seriesId?: string }) {
     const p = edition.participation
     const summary = editionSummary(edition)
     const past = editionTiming(edition, today) === 'past'
@@ -98,6 +98,9 @@ export function EditionHistory({ edition, today }: { edition: HistoryEdition; to
                 <div className="flex flex-wrap gap-2">
                     {!past && edition.attendance_mode !== 'online' && summary.tookPart && (
                         <Button asChild size="sm" variant="outline"><Link href={`/trips/new?edition=${edition.id}`}><Plane className="mr-1.5 h-3.5 w-3.5" />Plan a trip</Link></Button>
+                    )}
+                    {isAdmin && seriesId && (
+                        <Button asChild size="sm" variant="outline"><Link href={`/my-events/import?event=${seriesId}&year=${edition.year}`}><FileUp className="mr-1.5 h-3.5 w-3.5" />Add from a document</Link></Button>
                     )}
                     <Button asChild size="sm" variant="outline"><Link href={`/library/${edition.id}`}><Library className="mr-1.5 h-3.5 w-3.5" />Event details</Link></Button>
                 </div>

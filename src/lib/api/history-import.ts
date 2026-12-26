@@ -36,10 +36,14 @@ export async function suggestColumns(shapes: SheetShape[]): Promise<ColumnMap[] 
 
 export interface DocumentReading { events: ImportEvent[]; dropped: number; summary: string | null; truncated: boolean; pages: number | null }
 
-/** Sends one document to be read. Nothing is stored; the result is only what the document's own words support. */
-export async function readDocument(file: File): Promise<DocumentReading> {
+/**
+ * Sends one document to be read. Nothing is stored; the result is only what the document's own words support.
+ * `eventName` is the library event the person said the document is about, when they opened the import from that event.
+ */
+export async function readDocument(file: File, eventName?: string | null): Promise<DocumentReading> {
     const body = new FormData()
     body.append('file', file)
+    if (eventName) body.append('event', eventName)
     let response: Response
     try {
         response = await fetch('/api/my-events/import/document', { method: 'POST', body })

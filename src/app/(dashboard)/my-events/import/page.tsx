@@ -1,7 +1,8 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { Suspense, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { AlertTriangle, ArrowLeft, CheckCircle2, FileSpreadsheet, FileText, Loader2, Sparkles, Undo2, Upload } from 'lucide-react'
@@ -15,8 +16,9 @@ import { PARTICIPATION_LABELS, formatMoney, type ParticipationType } from '@/lib
 import { localDateKey } from '@/lib/date-only'
 import { refreshEventData } from '@/lib/query-refresh'
 import { UnreadableFileError, readSpreadsheet } from '@/lib/my-events/import-file'
+import { MAX_IMPORT_DOCUMENTS, mergeDocumentEvents, underLibraryName, withYear } from '@/lib/my-events/import-document'
 import {
-    FIELDS, FIELD_KEYS, defaultTarget, guessColumns, matchEvent, planEvent, readEvents, sheetShape,
+    FIELDS, FIELD_KEYS, defaultTarget, guessColumns, matchEvent, planEvent, readEvents, sameEventName, seriesTarget, sheetShape,
     type ColumnMap, type FieldKey, type ImportEvent, type ImportItem, type LibrarySeries, type RawSheet, type SheetShape, type Target,
 } from '@/lib/my-events/import'
 import type { HistoryParticipation } from '@/lib/my-events/history'
@@ -26,11 +28,14 @@ const TYPES: ParticipationType[] = ['sponsor', 'exhibitor', 'attendee', 'speaker
 
 interface Loaded {
     fileName: string; sheets: RawSheet[]; shapes: SheetShape[]; columns: ColumnMap[]; included: boolean[]; byAI: boolean
-    /** Set when the file is a document rather than a spreadsheet: what was read from it. */
-    document?: { events: ImportEvent[]; dropped: number; summary: string | null; truncated: boolean }
+    /** Set when documents were chosen rather than a spreadsheet: what was read from each. */
+    document?: { files: DocumentFile[] }
 }
+/** One document of the batch: what it said, or why it could not be read. */
+interface DocumentFile { fileName: string; events: ImportEvent[]; summary: string | null; dropped: number; truncated: boolean; error: string | null }
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 const isSpreadsheet = (file: File) => /\.(xlsx|csv)$/i.test(file.name) || file.type === 'text/csv'
+const validYear = (value: unknown) => { const y = Number(value); return Number.isInteger(y) && y >= 1990 && y <= 2200 ? y : null }
 
 const targetValue = (t: Target | null) => (!t ? '' : t.kind === 'edition' ? `e:${t.seriesId}:${t.editionId}` : t.kind === 'new_edition' ? `n:${t.seriesId}` : t.kind)
 function parseTarget(value: string): Target | null {
@@ -57,6 +62,11 @@ function costTotal(costs: ImportItem['costs']) {
 }
 
 export default function ImportHistoryPage() {
+    // The page reads ?event= and ?year= when it is opened from one event's history.
+    return <Suspense fallback={null}><ImportHistory /></Suspense>
+}
+
+function ImportHistory() {
     const queryClient = useQueryClient()
     const admin = useIsAdmin()
     const history = useHistoryList()
@@ -72,20 +82,56 @@ export default function ImportHistoryPage() {
     const [types, setTypes] = useState<Record<string, ParticipationType>>({})
     const [years, setYears] = useState<Record<string, number>>({})
     const [fileType, setFileType] = useState<Record<string, boolean>>({})
+    /** Costs ("c:index") and people ("p:name") the person ticked off, per event. */
+    const [leftOut, setLeftOut] = useState<Record<string, string[]>>({})
     const [result, setResult] = useState<ImportResult | null>(null)
     const [confirmUndo, setConfirmUndo] = useState<string | null>(null)
+    const [progress, setProgress] = useState<{ at: number; total: number } | null>(null)
     const today = localDateKey()
 
-    async function choose(file: File | undefined) {
-        if (!file) return
+    // Opened from one event's history: documents are read as being about that event.
+    const params = useSearchParams()
+    const pinnedId = params.get('event')
+    const seriesById = useMemo(() => new Map((library.data ?? []).map((s) => [s.id, s])), [library.data])
+    const pinned = pinnedId ? seriesById.get(pinnedId) ?? null : null
+    const [pinYear, setPinYear] = useState(() => validYear(params.get('year')))
+
+    async function choose(list: FileList | null) {
+        const chosen = [...(list ?? [])]
+        const clear = () => { if (input.current) input.current.value = '' }
+        if (!chosen.length) return
+        const spreadsheet = chosen.some(isSpreadsheet)
+        if (spreadsheet && chosen.length > 1) { toast.error(`Choose one spreadsheet, or up to ${MAX_IMPORT_DOCUMENTS} documents. A spreadsheet is reviewed on its own.`); clear(); return }
+        if (chosen.length > MAX_IMPORT_DOCUMENTS) { toast.error(`Choose up to ${MAX_IMPORT_DOCUMENTS} documents at a time.`); clear(); return }
+        const file = chosen[0]
         setReading(true)
         setResult(null)
         try {
-            if (!isSpreadsheet(file)) {
-                if (file.size > MAX_DOCUMENT_BYTES) throw new UnreadableFileError('This document is larger than 4 MB. Split it, or export only the pages you need.')
-                const reading = await readDocument(file)
-                setLoaded({ fileName: file.name, sheets: [], shapes: [], columns: [], included: [], byAI: true, document: reading })
-                setStep('review'); setTargets({}); setTypes({}); setYears({}); setFileType({}); setCurrency('')
+            if (!spreadsheet) {
+                // Two files with one name would be cited, and compared, as one document.
+                const seen = new Map<string, number>()
+                const documents = chosen.map((f) => {
+                    const n = (seen.get(f.name) ?? 0) + 1
+                    seen.set(f.name, n)
+                    return n === 1 ? f : new File([f], f.name.replace(/(\.[^.]*)?$/, ` (${n})$1`), { type: f.type })
+                })
+                const files: DocumentFile[] = []
+                // One at a time: each is its own AI request, and a failure leaves the others standing.
+                for (const [i, document] of documents.entries()) {
+                    setProgress({ at: i + 1, total: documents.length })
+                    try {
+                        if (document.size > MAX_DOCUMENT_BYTES) throw new UnreadableFileError('This document is larger than 4 MB. Split it, or export only the pages you need.')
+                        const reading = await readDocument(document, pinned?.name)
+                        files.push({ fileName: document.name, events: reading.events, summary: reading.summary, dropped: reading.dropped, truncated: reading.truncated, error: null })
+                    } catch (error) {
+                        files.push({ fileName: document.name, events: [], summary: null, dropped: 0, truncated: false, error: error instanceof Error && error.message ? error.message : 'This document could not be read.' })
+                    }
+                }
+                const read = files.filter((f) => !f.error)
+                if (!read.length) throw new Error(files.length === 1 ? files[0].error! : `None of these documents could be read. ${files[0].fileName}: ${files[0].error}`)
+                const fileName = read.length === 1 ? read[0].fileName : `${read.length} documents: ${read.map((f) => f.fileName).join(', ')}`.slice(0, 300)
+                setLoaded({ fileName, sheets: [], shapes: [], columns: [], included: [], byAI: true, document: { files } })
+                setStep('review'); setTargets({}); setTypes({}); setYears({}); setFileType({}); setLeftOut({}); setCurrency('')
                 return
             }
             const sheets = await readSpreadsheet(file)
@@ -93,42 +139,67 @@ export default function ImportHistoryPage() {
             const suggested = await suggestColumns(shapes)
             const columns = shapes.map((shape, i) => suggested?.[i] && Object.values(suggested[i]).includes('event_name') ? suggested[i] : guessColumns(shape.headers, shape.samples))
             setLoaded({ fileName: file.name, sheets, shapes, columns, included: columns.map((c) => Object.values(c).includes('event_name')), byAI: !!suggested })
-            setStep('columns'); setTargets({}); setTypes({}); setYears({}); setFileType({}); setCurrency('')
+            setStep('columns'); setTargets({}); setTypes({}); setYears({}); setFileType({}); setLeftOut({}); setCurrency('')
         } catch (error) {
             toast.error(error instanceof Error && error.message ? error.message : 'This file could not be read. Check that it opens on your computer, then try again.')
         } finally {
             setReading(false)
-            if (input.current) input.current.value = ''
+            setProgress(null)
+            clear()
         }
     }
 
     const events = useMemo(() => {
         if (!loaded) return []
-        const read = loaded.document ? loaded.document.events : readEvents(loaded.sheets.map((sheet, i) => ({ sheet, columns: loaded.columns[i] })).filter((_, i) => loaded.included[i]))
+        if (loaded.document) {
+            // A year the document does not state is the one typed on the row, else the year chosen for the event the
+            // import was opened from. Given before the documents are put together, so one event and year is one entry.
+            const year = (e: ImportEvent) => (e.year !== null ? e : years[e.key] ? withYear(e, years[e.key])
+                : pinned && pinYear && sameEventName(e.name, pinned.name) ? withYear(e, pinYear, `The year ${pinYear} is the one you chose, not one read from the document.`) : e)
+            // Documents name one event in different ways. A name that is exactly a library event's (or the event the
+            // import was opened from) is filed under the library's name, so that they come together.
+            const filed = (e: ImportEvent) => {
+                if (e.unnamed) return e
+                if (pinned && sameEventName(e.name, pinned.name)) return underLibraryName(e, pinned.name)
+                const match = matchEvent(e, library.data ?? [])
+                return match.confidence === 'exact' && match.series ? underLibraryName(e, match.series.name) : e
+            }
+            return mergeDocumentEvents(loaded.document.files.filter((f) => !f.error).map((f) => ({ fileName: f.fileName, events: f.events.map(filed).map(year) })))
+        }
+        const read = readEvents(loaded.sheets.map((sheet, i) => ({ sheet, columns: loaded.columns[i] })).filter((_, i) => loaded.included[i]))
         return read.map((e): ImportEvent => (e.year === null && years[e.key] ? { ...e, year: years[e.key], issues: e.issues.filter((i) => !i.startsWith('No year')) } : e))
-    }, [loaded, years])
+    }, [loaded, years, pinned, pinYear, library.data])
 
     const participations = useMemo(() => {
         const map = new Map<string, HistoryParticipation>()
         for (const series of history.data ?? []) for (const edition of series.editions) if (edition.participation) map.set(edition.id, edition.participation)
         return map
     }, [history.data])
-    const seriesById = useMemo(() => new Map((library.data ?? []).map((s) => [s.id, s])), [library.data])
 
     const rows = useMemo(() => events.map((event) => {
-        const match = matchEvent(event, library.data ?? [])
-        const target = event.key in targets ? targets[event.key] : defaultTarget(event, match)
+        // An entry the document does not name has no name to look up: a person chooses its event.
+        const match = event.unnamed ? { confidence: 'none' as const, series: null, edition: null, candidates: [] } : matchEvent(event, library.data ?? [])
+        // The event the import was opened from needs no matching by name.
+        const target = event.key in targets ? targets[event.key] : pinned && sameEventName(event.name, pinned.name) ? seriesTarget(pinned, event.year) : defaultTarget(event, match)
         const series = target && 'seriesId' in target ? seriesById.get(target.seriesId) ?? null : null
         const existing = target?.kind === 'edition' ? participations.get(target.editionId) ?? null : null
-        const plan = planEvent(event, target, types[event.key] ?? null, series, existing, { currency: currency || null, fileName: loaded?.fileName ?? 'file', today, useFileType: !!fileType[event.key] })
-        return { event, match, target, existing, plan }
-    }), [events, library.data, targets, types, fileType, currency, participations, seriesById, loaded, today])
+        // What the person ticked off is simply not part of the event that is planned and written.
+        const out = new Set(leftOut[event.key] ?? [])
+        const kept: ImportEvent = out.size ? { ...event, costs: event.costs.filter((_, i) => !out.has(`c:${i}`)), people: event.people.filter((p) => !out.has(`p:${p.toLowerCase()}`)) } : event
+        const plan = planEvent(kept, target, types[event.key] ?? null, series, existing, { currency: currency || null, fileName: loaded?.fileName ?? 'file', today, useFileType: !!fileType[event.key] })
+        return { event, kept, out, match, target, existing, plan }
+    }), [events, library.data, targets, types, fileType, leftOut, currency, participations, seriesById, loaded, today, pinned])
+    const toggleOut = (key: string, value: string) => setLeftOut((current) => {
+        const list = current[key] ?? []
+        return { ...current, [key]: list.includes(value) ? list.filter((v) => v !== value) : [...list, value] }
+    })
 
     const ready = rows.filter((r) => r.plan.item && !r.plan.writesNothing)
     const undecided = rows.filter((r) => r.plan.blockers.length > 0)
     const nothingNew = rows.filter((r) => r.target?.kind !== 'skip' && !r.plan.blockers.length && r.plan.writesNothing)
     const skipped = rows.filter((r) => r.target?.kind === 'skip')
     const needsCurrency = rows.some((r) => r.plan.blockers.some((b) => b.startsWith('Choose the currency')))
+    const severalDocuments = (loaded?.document?.files.filter((f) => !f.error).length ?? 0) > 1
 
     const apply = useMutation({
         mutationFn: () => applyHistoryImport(loaded!.fileName, ready.map((r) => r.plan.item!)),
@@ -160,10 +231,10 @@ export default function ImportHistoryPage() {
 
     const header = (
         <header className="space-y-2">
-            <Link href="/my-events" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" aria-hidden="true" />My Events</Link>
+            <Link href={pinned ? `/my-events/${pinned.id}` : '/my-events'} className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" aria-hidden="true" />{pinned ? pinned.name : 'My Events'}</Link>
             <h1 className="flex items-center gap-2 text-2xl font-semibold"><FileSpreadsheet className="h-6 w-6 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />Import event history</h1>
             <p className="max-w-3xl text-sm text-muted-foreground">
-                Upload the spreadsheet where your company has tracked its events, or a document about one: which ones you went to, what they cost, who went and what came of it.
+                Upload the spreadsheet where your company has tracked its events, or the documents about one: which ones you went to, what they cost, who went and what came of it.
                 Eventra reads it, shows you what it understood, and adds it to My Events only after you confirm. Nothing already recorded is overwritten.
             </p>
         </header>
@@ -191,21 +262,46 @@ export default function ImportHistoryPage() {
                         {result.created_editions.length > 0 && <> {result.created_editions.length} new {result.created_editions.length === 1 ? 'entry was' : 'entries were'} added to the library.</>}
                         {result.skipped > 0 && <> {result.skipped} {result.skipped === 1 ? 'value was' : 'values were'} already recorded and left as they were.</>}
                     </p>
-                    <Link href="/my-events" className="inline-block font-medium underline">Open My Events</Link>
+                    <Link href={pinned ? `/my-events/${pinned.id}` : '/my-events'} className="inline-block font-medium underline">Open {pinned ? pinned.name : 'My Events'}</Link>
+                </section>
+            )}
+
+            {pinnedId && !library.isLoading && (
+                <section className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4 text-sm dark:border-indigo-900 dark:bg-indigo-950/40">
+                    {pinned ? (
+                        <>
+                            <p className="min-w-0 flex-1 basis-80">
+                                Importing for <strong>{pinned.name}</strong>. A document that does not name an event, such as a hotel folio or a receipt, is filed under it. Other events a document names stay separate.
+                            </p>
+                            <label className="flex items-center gap-2">
+                                Year
+                                <Select value={pinYear ? String(pinYear) : 'none'} onValueChange={(v) => setPinYear(validYear(v))}>
+                                    <SelectTrigger className="w-[230px] bg-background" aria-label={`Year of ${pinned.name} these documents are about`}><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="none">Only what the document says</SelectItem>
+                                        {[...new Set([...pinned.editions.map((e) => e.year), ...(pinYear ? [pinYear] : [])])].sort((a, b) => b - a).map((y) => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
+                                    </SelectContent>
+                                </Select>
+                            </label>
+                            <Link href="/my-events/import" className="underline">Import for any event</Link>
+                        </>
+                    ) : (
+                        <p>This event is not in the library, so documents are matched by the event names they contain. <Link href="/my-events/import" className="underline">Continue without it</Link></p>
+                    )}
                 </section>
             )}
 
             {!loaded && (
                 <section className="rounded-2xl border border-dashed border-border bg-card p-8 text-center">
-                    <input ref={input} type="file" accept=".xlsx,.csv,.pdf,.docx,.txt,.md,.eml" className="sr-only" id="history-file" onChange={(e) => void choose(e.target.files?.[0])} />
+                    <input ref={input} type="file" multiple accept=".xlsx,.csv,.pdf,.docx,.txt,.md,.eml" className="sr-only" id="history-file" onChange={(e) => void choose(e.target.files)} />
                     <Upload className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-                    <p className="mt-3 text-sm font-medium">Choose a tracker spreadsheet or a document</p>
+                    <p className="mt-3 text-sm font-medium">{pinned ? `Choose documents about ${pinned.name}` : 'Choose a tracker spreadsheet, or documents'}</p>
                     <div className="mx-auto mt-2 grid max-w-3xl gap-3 text-left text-sm text-muted-foreground sm:grid-cols-2">
                         <p className="rounded-xl border border-border p-3"><span className="flex items-center gap-1.5 font-medium text-foreground"><FileSpreadsheet className="h-4 w-4" aria-hidden="true" />Spreadsheet</span>Excel (.xlsx) or CSV, up to 10 MB. One row per event, or one row per expense. The file stays on your computer; only column headings and a few example values go to the AI.</p>
-                        <p className="rounded-xl border border-border p-3"><span className="flex items-center gap-1.5 font-medium text-foreground"><FileText className="h-4 w-4" aria-hidden="true" />Document</span>PDF, Word (.docx), text or email (.eml), up to 4 MB: an invoice, an expense report, a post-show report. Its text is sent to Eventra and the AI to be read, and is not stored. Every value comes with the words it was read from.</p>
+                        <p className="rounded-xl border border-border p-3"><span className="flex items-center gap-1.5 font-medium text-foreground"><FileText className="h-4 w-4" aria-hidden="true" />Documents</span>PDF, Word (.docx), text or email (.eml), up to 4 MB each and {MAX_IMPORT_DOCUMENTS} at a time: invoices, hotel folios, an expense report, a post-show report. Their text is sent to Eventra and the AI to be read, and is not stored. Every value comes with the words it was read from.</p>
                     </div>
-                    <Button className="mt-4" disabled={reading} onClick={() => input.current?.click()}>
-                        {reading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />Reading the file…</> : 'Choose file'}
+                    <Button className="mt-4" disabled={reading || (!!pinnedId && library.isLoading)} onClick={() => input.current?.click()}>
+                        {reading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />{progress && progress.total > 1 ? `Reading document ${progress.at} of ${progress.total}…` : 'Reading the file…'}</> : 'Choose files'}
                     </Button>
                 </section>
             )}
@@ -275,16 +371,28 @@ export default function ImportHistoryPage() {
                     </div>
 
                     {loaded.document && (
-                        <div className="space-y-1 rounded-2xl border border-border bg-card p-4 text-sm">
-                            <p className="flex items-center gap-1.5 font-medium"><FileText className="h-4 w-4" aria-hidden="true" />{loaded.fileName}</p>
-                            {loaded.document.summary && <p className="text-muted-foreground">{loaded.document.summary}</p>}
+                        <div className="space-y-3 rounded-2xl border border-border bg-card p-4 text-sm">
+                            <ul className="space-y-2">
+                                {loaded.document.files.map((f) => (
+                                    <li key={f.fileName}>
+                                        <p className="flex items-center gap-1.5 font-medium"><FileText className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="min-w-0 break-words">{f.fileName}</span></p>
+                                        {f.error ? <p className="text-red-700 dark:text-red-300">Not read: {f.error}</p> : (
+                                            <>
+                                                {f.summary && <p className="text-muted-foreground">{f.summary}</p>}
+                                                {f.dropped > 0 && <p className="text-muted-foreground">{f.dropped} proposed {f.dropped === 1 ? 'value was' : 'values were'} left out because the words quoted for {f.dropped === 1 ? 'it' : 'them'} did not support {f.dropped === 1 ? 'it' : 'them'}.</p>}
+                                                {f.events.length === 0 && <p className="text-muted-foreground">Nothing about your company&apos;s events could be confirmed from this document.</p>}
+                                                {f.events.some((e) => e.unnamed) && <p className="text-muted-foreground">It does not say which event it is for. Choose the event below.</p>}
+                                                {f.truncated && <p className="text-amber-800 dark:text-amber-200">This document is long: only the first part was read. Split it to import the rest.</p>}
+                                            </>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
                             <p className="text-muted-foreground">
                                 Read by AI. Each value below was kept only because the document&apos;s own words state it; open “What the document says” on an event to check them.
-                                {loaded.document.dropped > 0 && <> {loaded.document.dropped} proposed {loaded.document.dropped === 1 ? 'value was' : 'values were'} left out because the words quoted for {loaded.document.dropped === 1 ? 'it' : 'them'} did not support {loaded.document.dropped === 1 ? 'it' : 'them'}.</>}
                                 {' '}Events mentioned only in passing may be missed; add those by hand.
+                                {severalDocuments && <> What several documents say about the same event and year is shown as one entry. Nothing is added up or reconciled: where they disagree the first document is used, and each difference is listed on the event.</>}
                             </p>
-                            {loaded.document.truncated && <p className="text-amber-800 dark:text-amber-200">This document is long: only the first part was read. Split it to import the rest.</p>}
-                            {events.length === 0 && <p className="font-medium">Nothing about your company&apos;s events could be confirmed from this document.</p>}
                         </div>
                     )}
 
@@ -301,9 +409,10 @@ export default function ImportHistoryPage() {
                     {!needsCurrency && currency && <p className="text-sm text-muted-foreground">Amounts without a stated currency are recorded in {currency}. <button type="button" className="underline" onClick={() => setCurrency('')}>Change</button></p>}
 
                     <ul className="space-y-3">
-                        {rows.map(({ event, match, target, existing, plan }) => {
+                        {rows.map(({ event, kept, out, match, target, existing, plan }) => {
                             const suggested = [match.series, ...match.candidates].filter((s): s is LibrarySeries => !!s)
-                            const others = (library.data ?? []).filter((s) => !suggested.some((x) => x.id === s.id))
+                            const opened = pinned && !suggested.some((s) => s.id === pinned.id) ? pinned : null
+                            const others = (library.data ?? []).filter((s) => s.id !== opened?.id && !suggested.some((x) => x.id === s.id))
                             const skip = target?.kind === 'skip'
                             return (
                                 <li key={event.key} className={`space-y-3 rounded-2xl border bg-card p-4 ${plan.blockers.length ? 'border-amber-300 dark:border-amber-800' : 'border-border'} ${skip ? 'opacity-60' : ''}`}>
@@ -311,7 +420,7 @@ export default function ImportHistoryPage() {
                                         <div className="min-w-0">
                                             <p className="font-medium">{event.name} {event.year ?? ''}</p>
                                             <p className="text-xs text-muted-foreground">
-                                                {event.evidence ? event.sources[0]?.label : [...new Set(event.sources.map((s) => s.sheet))].map((sheet) => `${sheet}: row ${event.sources.filter((s) => s.sheet === sheet).map((s) => s.row).join(', ')}`).join(' · ')}
+                                                {event.evidence ? (severalDocuments ? [...new Set(event.sources.map((s) => s.sheet))].join(' · ') : event.sources[0]?.label) : [...new Set(event.sources.map((s) => s.sheet))].map((sheet) => `${sheet}: row ${event.sources.filter((s) => s.sheet === sheet).map((s) => s.row).join(', ')}`).join(' · ')}
                                             </p>
                                         </div>
                                         <div className="flex flex-wrap items-center gap-2">
@@ -322,6 +431,12 @@ export default function ImportHistoryPage() {
                                             <Select value={targetValue(target)} onValueChange={(v) => setTargets({ ...targets, [event.key]: parseTarget(v) })}>
                                                 <SelectTrigger className="w-[340px] max-w-full" aria-label={`Library event for ${event.name}`}><SelectValue placeholder={match.confidence === 'likely' ? 'Confirm the match…' : 'Choose…'} /></SelectTrigger>
                                                 <SelectContent>
+                                                    {opened && event.year !== null && (
+                                                        <SelectGroup>
+                                                            <SelectLabel>The event you opened</SelectLabel>
+                                                            {seriesOptions(opened, event.year).map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                                                        </SelectGroup>
+                                                    )}
                                                     {suggested.length > 0 && event.year !== null && (
                                                         <SelectGroup>
                                                             <SelectLabel>{match.confidence === 'exact' ? 'Match in the library' : 'Similar names in the library'}</SelectLabel>
@@ -330,7 +445,7 @@ export default function ImportHistoryPage() {
                                                     )}
                                                     <SelectGroup>
                                                         <SelectLabel>Other</SelectLabel>
-                                                        {event.year !== null && <SelectItem value="new_series">Add “{event.name}” as a new event in the library</SelectItem>}
+                                                        {event.year !== null && !event.unnamed && <SelectItem value="new_series">Add “{event.name}” as a new event in the library</SelectItem>}
                                                         <SelectItem value="skip">Do not import this event</SelectItem>
                                                     </SelectGroup>
                                                     {event.year !== null && others.length > 0 && (
@@ -360,7 +475,7 @@ export default function ImportHistoryPage() {
                                                 {existing && !plan.typeConflict && <span>{PARTICIPATION_LABELS[existing.participation_type]} (already recorded)</span>}
                                                 {plan.newCosts > 0 && plan.item && <span>{plan.newCosts} {plan.newCosts === 1 ? 'cost' : 'costs'} · {costTotal(plan.item.costs)}</span>}
                                                 {plan.newCosts > 0 && !plan.item && <span>{plan.newCosts} {plan.newCosts === 1 ? 'cost' : 'costs'}</span>}
-                                                {plan.newPeople > 0 && <span>{plan.newPeople} {plan.newPeople === 1 ? 'person' : 'people'}: {event.people.join(', ')}</span>}
+                                                {plan.newPeople > 0 && <span>{plan.newPeople} {plan.newPeople === 1 ? 'person' : 'people'}: {kept.people.join(', ')}</span>}
                                                 {plan.stays > 0 && <span>{plan.stays} {plan.stays === 1 ? 'stay' : 'stays'}{plan.stays === 1 && event.stay?.hotel_name ? ` at ${event.stay.hotel_name}` : ''}</span>}
                                                 {plan.reviewFields > 0 && <span>{plan.reviewFields} review {plan.reviewFields === 1 ? 'field' : 'fields'}</span>}
                                                 {plan.duplicateCosts + plan.knownPeople > 0 && <span className="text-muted-foreground">{plan.duplicateCosts + plan.knownPeople} already recorded, left as they are</span>}
@@ -374,6 +489,33 @@ export default function ImportHistoryPage() {
                                             )}
                                             {plan.replacesDemo && <p className="text-sm text-muted-foreground">The placeholder (demo) entries on this event will be replaced by these real ones.</p>}
                                             {plan.blockers.length > 0 && <ul className="space-y-1 text-sm text-amber-800 dark:text-amber-200">{plan.blockers.map((b) => <li key={b} className="flex items-start gap-2"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{b}</li>)}</ul>}
+                                            {event.costs.length + event.people.length > 0 && (
+                                                <details className="rounded-xl border border-border px-3 py-2 text-sm">
+                                                    <summary className="cursor-pointer font-medium">Costs and people to import ({event.costs.length + event.people.length - out.size} of {event.costs.length + event.people.length})</summary>
+                                                    <p className="mt-2 text-muted-foreground">Untick anything that is wrong or does not belong to this event. It is left out of the import.</p>
+                                                    <ul className="mt-2 space-y-1.5">
+                                                        {event.costs.map((c, i) => (
+                                                            <li key={`c${i}`}>
+                                                                <label className="flex items-start gap-2">
+                                                                    <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0" checked={!out.has(`c:${i}`)} onChange={() => toggleOut(event.key, `c:${i}`)} />
+                                                                    <span>{c.item} · {c.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}{c.currency ? ` ${c.currency}` : ''}{c.vendor ? ` · ${c.vendor}` : ''}</span>
+                                                                </label>
+                                                            </li>
+                                                        ))}
+                                                        {event.people.map((p) => {
+                                                            const stay = event.personStays?.[p.toLowerCase()] ?? event.stay
+                                                            return (
+                                                                <li key={`p${p}`}>
+                                                                    <label className="flex items-start gap-2">
+                                                                        <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0" checked={!out.has(`p:${p.toLowerCase()}`)} onChange={() => toggleOut(event.key, `p:${p.toLowerCase()}`)} />
+                                                                        <span>{p}{stay ? `, with the stay at ${stay.hotel_name}` : ''}</span>
+                                                                    </label>
+                                                                </li>
+                                                            )
+                                                        })}
+                                                    </ul>
+                                                </details>
+                                            )}
                                             {event.evidence && event.evidence.length > 0 && (
                                                 <details className="rounded-xl border border-border px-3 py-2 text-sm">
                                                     <summary className="cursor-pointer font-medium">What the document says ({event.evidence.length})</summary>
@@ -381,7 +523,7 @@ export default function ImportHistoryPage() {
                                                         {event.evidence.map((e, i) => (
                                                             <li key={i}>
                                                                 <span className="font-medium">{e.label}</span>
-                                                                <span className="block text-muted-foreground">“{e.quote}”{e.page ? ` — page ${e.page}` : ''}</span>
+                                                                <span className="block text-muted-foreground">“{e.quote}”{[severalDocuments ? e.file : null, e.page ? `page ${e.page}` : null].filter(Boolean).length ? ` — ${[severalDocuments ? e.file : null, e.page ? `page ${e.page}` : null].filter(Boolean).join(', ')}` : ''}</span>
                                                             </li>
                                                         ))}
                                                     </ul>
@@ -396,7 +538,7 @@ export default function ImportHistoryPage() {
                     </ul>
 
                     <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm">
-                        {loaded.document ? <Button variant="outline" onClick={() => setLoaded(null)}>Choose another file</Button> : <Button variant="outline" onClick={() => setStep('columns')}>Back to columns</Button>}
+                        {loaded.document ? <Button variant="outline" onClick={() => setLoaded(null)}>Choose other files</Button> : <Button variant="outline" onClick={() => setStep('columns')}>Back to columns</Button>}
                         <div className="flex flex-wrap items-center gap-3">
                             {undecided.length > 0 && <span className="text-sm text-muted-foreground">{undecided.length} undecided {undecided.length === 1 ? 'event' : 'events'} will not be imported.</span>}
                             <Button disabled={!ready.length || apply.isPending} onClick={() => apply.mutate()}>
