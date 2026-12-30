@@ -159,6 +159,7 @@ src/
   components/
     layout/app-shell.tsx       工作区侧栏 + 顶栏（铃铛=我逾期/今天到期任务）
     layout/top-nav.tsx         公开页顶部导航
+    marketing/product-demo.tsx 首页产品演示（页面绘制，非视频文件）
     events/                    Discover / Portfolio / Review / 活动详情各部件（见 8.1）
     leads/, email/, email-templates/, tasks/, company-intelligence/, dashboard/, settings/, auth/, ai/
     users/user-select.tsx      负责人选择器（读 users 表）
@@ -605,7 +606,8 @@ export async function POST(request: NextRequest) {
 - 线索状态卡只读；线索 Schedule 只打开 Google Calendar 链接。
 - Discover 站内结果详情页的 Agenda & speakers 只显示“未核实”（搜索不抓取议程/演讲人）。
 - 风险分析结果每次重新生成。
-- 首页演示视频与营销数字是占位。
+- 首页的营销数字（100+ Events Managed 等）是占位。
+- 首页演示（`components/marketing/product-demo.tsx`）不是视频文件，是页面自己画的 40 秒产品演示：按 832×468 画好再整体缩放，像视频一样播放、暂停、跳到某一段、重播，跟随明暗主题，滚出视野自动暂停，尊重「减少动态效果」。五个场景（找展会、历年档案、导入、出差、线索）和所有示例数字在 `lib/marketing/demo-script.ts`，**全部是虚构数据**（画面右下角标注 Example data）；合计、每条线索成本等由代码算出，`tests/product-demo.test.ts` 保证数字对得上。产品界面改了之后要同步改这里的场景，否则首页演示会和产品不一致。暂停只停止换场景，场景内已经开始的入场动画会播完。
 
 **未完成**
 - 邀请邮件（成员管理界面已有，但要对方先注册）。
