@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic'
 import Link from 'next/link'
 import { TopNav } from '@/components/layout/top-nav'
 import { Button } from '@/components/ui/button'
-import { Play } from 'lucide-react'
+import { ProductDemo } from '@/components/marketing/product-demo'
 
 export default function LandingPage() {
   return (
@@ -45,18 +45,9 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Product Demo Video Section */}
-      <section className="mx-auto max-w-5xl px-6 py-16">
-        <div className="relative aspect-video rounded-xl bg-zinc-100 dark:bg-zinc-800 shadow-lg overflow-hidden border border-zinc-200 dark:border-zinc-700">
-          {/* Video Placeholder */}
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-zinc-50 to-zinc-100 dark:from-zinc-800 dark:to-zinc-900">
-            <div className="h-20 w-20 rounded-full bg-white dark:bg-zinc-700 shadow-md flex items-center justify-center mb-4 hover:scale-110 transition-transform cursor-pointer">
-              <Play className="h-8 w-8 text-indigo-600" />
-            </div>
-            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Watch how Eventra works</p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-2">See event creation, task management, lead capture & analytics</p>
-          </div>
-        </div>
+      {/* Product demo: plays like a video, drawn by the page */}
+      <section className="mx-auto max-w-5xl px-6 py-16" aria-label="Product demo">
+        <ProductDemo />
       </section>
 
       {/* Metrics Section */}
