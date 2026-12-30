@@ -14,6 +14,7 @@ import {
     type SeriesPatch,
 } from '@/lib/api/atlas'
 import type { Participation } from '@/lib/atlas/types'
+import { refreshEventData } from '@/lib/query-refresh'
 
 export function useAtlasList() {
     return useQuery({ queryKey: ['atlas', 'list'], queryFn: fetchAtlasList })
@@ -23,14 +24,15 @@ export function useAtlasEdition(id: string) {
     return useQuery({ queryKey: ['atlas', 'edition', id], queryFn: () => fetchAtlasEdition(id), enabled: !!id })
 }
 
-/** Every atlas write refreshes both the list and the open detail page. */
+/** Every atlas write refreshes the list, the open detail page and the event views that show the same data. */
 function useAtlasMutation<V>(fn: (vars: V) => Promise<void>, success: string) {
     const queryClient = useQueryClient()
     return useMutation({
         mutationFn: fn,
         onSuccess: () => toast.success(success),
         onError: (error) => toast.error(error instanceof Error ? error.message : 'Something went wrong. Try again.'),
-        onSettled: () => queryClient.invalidateQueries({ queryKey: ['atlas'] }),
+        // Also events and My Events: a participation change is mirrored onto the linked event.
+        onSettled: () => refreshEventData(queryClient),
     })
 }
 

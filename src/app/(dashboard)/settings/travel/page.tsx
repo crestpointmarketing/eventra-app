@@ -1,12 +1,13 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { SettingsShell } from '@/components/settings/settings-shell'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useTravelSetup, useTripMutation } from '@/hooks/useTrips'
-import { savePayer, savePolicy, saveMyTravelProfile, saveSupervisor, type OrgMember } from '@/lib/api/trips'
+import { savePolicy, saveMyTravelProfile, type OrgMember } from '@/lib/api/trips'
 import { formatMinor, fromMinor, toMinor } from '@/lib/trips/plan'
 
 const SELECT = 'h-10 w-full rounded-lg border border-input bg-card px-3 text-sm disabled:opacity-60'
@@ -63,56 +64,10 @@ function CompanyPolicy({ organizationId, cap, meals, flexible, currency }: { org
     )
 }
 
-function People({ members, payerId, organizationId }: { members: OrgMember[]; payerId: string | null; organizationId: string }) {
-    const supervisor = useTripMutation((v: { userId: string; supervisorId: string | null }) => saveSupervisor(v.userId, v.supervisorId), 'Supervisor saved')
-    const payer = useTripMutation((id: string | null) => savePayer(organizationId, id), 'Payer saved')
-    return (
-        <section className="space-y-4 rounded-xl border border-border bg-card p-5 sm:p-6">
-            <div>
-                <h2 className="font-semibold">Approvals and payments</h2>
-                <p className="text-sm text-muted-foreground">Each person&apos;s trips go to their supervisor. Approved trips go to the payer, who books them and records what was paid.</p>
-            </div>
-            <div className="space-y-2">
-                <Label htmlFor="payer">Payer for the company</Label>
-                <select id="payer" className={SELECT} value={payerId ?? ''} disabled={payer.isPending} onChange={(e) => payer.mutate(e.target.value || null)}>
-                    <option value="">Nobody yet</option>
-                    {members.map((m) => <option key={m.user_id} value={m.user_id}>{m.name}</option>)}
-                </select>
-                {!payerId && <p className="text-xs text-amber-700 dark:text-amber-300">Until a payer is chosen, approved trips are booked by administrators.</p>}
-            </div>
-            <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                    <thead><tr className="border-b border-border text-left text-xs text-muted-foreground"><th className="py-2 pr-3 font-medium">Person</th><th className="py-2 pr-3 font-medium">Role</th><th className="py-2 font-medium">Supervisor</th></tr></thead>
-                    <tbody>
-                        {members.map((m) => (
-                            <tr key={m.user_id} className="border-b border-border/60">
-                                <td className="py-2 pr-3"><div className="font-medium">{m.name}</div>{m.name !== m.email && <div className="text-xs text-muted-foreground">{m.email}</div>}</td>
-                                <td className="py-2 pr-3 capitalize text-muted-foreground">{m.role}</td>
-                                <td className="py-2">
-                                    <select aria-label={`Supervisor for ${m.name}`} className={SELECT} value={m.supervisor_user_id ?? ''}
-                                        disabled={supervisor.isPending} onChange={(e) => supervisor.mutate({ userId: m.user_id, supervisorId: e.target.value || null })}>
-                                        <option value="">Not set (cannot submit trips)</option>
-                                        {members.filter((o) => o.user_id !== m.user_id).map((o) => <option key={o.user_id} value={o.user_id}>{o.name}</option>)}
-                                    </select>
-                                </td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
-            {members.some((m) => !m.supervisor_user_id) && (
-                <p className="text-xs text-amber-700 dark:text-amber-300">
-                    {members.filter((m) => !m.supervisor_user_id).length} of {members.length} people have no supervisor yet and cannot submit trip requests until one is set.
-                </p>
-            )}
-        </section>
-    )
-}
-
 export default function TravelSettingsPage() {
     const { data, isLoading, error } = useTravelSetup()
     return (
-        <SettingsShell title="Travel" description="Where you fly from, the company travel policy, and who approves and pays for trips.">
+        <SettingsShell title="Travel" description="Where you fly from and the company travel policy.">
             {isLoading && <p className="text-sm text-muted-foreground">Loading travel settings…</p>}
             {error && <p role="alert" className="text-sm text-red-600">{error instanceof Error ? error.message : 'Travel settings could not be loaded.'}</p>}
             {data && (
@@ -121,13 +76,17 @@ export default function TravelSettingsPage() {
                     {data.isAdmin ? (
                         <>
                             <CompanyPolicy organizationId={data.organization.id} cap={data.policy.hotel_nightly_cap_minor} meals={data.policy.meal_daily_minor} flexible={data.policy.flexible_days} currency={data.policy.currency} />
-                            <People members={data.members} payerId={data.organization.payer_user_id} organizationId={data.organization.id} />
+                            <section className="space-y-2 rounded-xl border border-border bg-card p-5 text-sm sm:p-6">
+                                <h2 className="font-semibold">Approvals and payments</h2>
+                                <p className="text-muted-foreground">Supervisors and the payer are set with the rest of your team.</p>
+                                <Link href="/settings/members" className="font-medium text-indigo-700 hover:underline dark:text-indigo-300">Open Members</Link>
+                            </section>
                         </>
                     ) : (
                         <section className="space-y-2 rounded-xl border border-border bg-card p-5 text-sm sm:p-6">
                             <h2 className="font-semibold">Company travel policy</h2>
                             <p>Hotel: up to <strong>{formatMinor(data.policy.hotel_nightly_cap_minor, data.policy.currency)}</strong> per person per night. Meals: up to <strong>{formatMinor(data.policy.meal_daily_minor, data.policy.currency)}</strong> per person per day.</p>
-                            <p className="text-muted-foreground">Administrators set the policy, supervisors and the payer.</p>
+                            <p className="text-muted-foreground">Administrators set the policy. Supervisors and the payer are listed under <Link href="/settings/members" className="font-medium text-indigo-700 hover:underline dark:text-indigo-300">Members</Link>.</p>
                         </section>
                     )}
                 </>

@@ -17,7 +17,7 @@ async function database() {
         CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
         CREATE SCHEMA auth; CREATE SCHEMA storage; CREATE SCHEMA extensions;
         CREATE FUNCTION extensions.uuid_generate_v4() RETURNS uuid LANGUAGE sql AS 'SELECT gen_random_uuid()';
-        CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,raw_user_meta_data jsonb DEFAULT '{}');
+        CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,raw_user_meta_data jsonb DEFAULT '{}',email_confirmed_at timestamptz DEFAULT now());
         CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
         CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$SELECT current_user::text$$;
         CREATE FUNCTION auth.email() RETURNS text LANGUAGE sql STABLE AS $$SELECT current_setting('request.jwt.claim.email',true)$$;
@@ -513,6 +513,18 @@ test('trip requests: supervisor approval, payer booking, company isolation', asy
         await db.query("SELECT public.decide_trip_request($1,1,'approved','OK')", [trip.id])
         await assert.rejects(db.query("SELECT public.decide_trip_request($1,1,'approved')", [trip.id]), /not waiting for a decision/)
 
+        // Approval puts the traveler on the event's list for that year, creating the company's record when there was none.
+        const listed = (await db.query<{ user_id: string; role: string; status: string; trip_request_id: string; participation_type: string; owner_id: string }>(
+            'SELECT a.user_id, a.role, a.status, a.trip_request_id, p.participation_type, p.owner_id FROM public.participation_attendees a JOIN public.company_participations p ON p.id = a.participation_id WHERE p.edition_id=$1', [edition])).rows
+        assert.deepEqual(listed, [{ user_id: traveler, role: 'attendee', status: 'planned', trip_request_id: trip.id, participation_type: 'attendee', owner_id: traveler }])
+        // Any member sees what travel adds up to for the event, without seeing anyone's request; another company sees nothing.
+        await asUser(db, payer)
+        assert.equal((await db.query('SELECT * FROM public.trip_requests')).rows.length, 0)
+        const travel = (await db.query<{ edition_id: string; currency: string; trips: number; planned_minor: string; actual_minor: string; unpriced: number }>('SELECT * FROM public.edition_travel_totals()')).rows
+        assert.deepEqual(travel.map((t) => [t.edition_id, t.currency, t.trips, Number(t.planned_minor), Number(t.actual_minor), t.unpriced]), [[edition, 'USD', 1, 318500, 0, 0]])
+        await asUser(db, stranger)
+        assert.equal((await db.query('SELECT * FROM public.edition_travel_totals()')).rows.length, 0)
+
         await asUser(db, traveler)
         assert.equal((await db.query('UPDATE public.organizations SET payer_user_id=$1', [traveler])).affectedRows, 0)
         await asUser(db, admin)
@@ -533,6 +545,9 @@ test('trip requests: supervisor approval, payer booking, company isolation', asy
         assert.equal(after.find((r) => r.id === ticket)?.booking_status, 'booked')
         assert.equal(after.find((r) => r.id === hotel)?.booking_status, 'cancelled')
         assert.equal((await db.query<{ status: string }>('SELECT status FROM public.trip_requests WHERE id=$1', [trip.id])).rows[0].status, 'cancelled')
+        // A cancelled trip marks the person as not going, and its money leaves the event's travel total.
+        assert.equal((await db.query<{ status: string }>('SELECT status FROM public.participation_attendees WHERE trip_request_id=$1', [trip.id])).rows[0].status, 'cancelled')
+        assert.equal((await db.query('SELECT * FROM public.edition_travel_totals()')).rows.length, 0)
         // A new request for the same edition is allowed once the old one is cancelled, but only one live one.
         await db.query('INSERT INTO public.trip_requests(edition_id) VALUES($1)', [edition])
         await assert.rejects(db.query('INSERT INTO public.trip_requests(edition_id) VALUES($1)', [edition]), /duplicate key/)
@@ -621,5 +636,381 @@ test('events created from Discover land in the library, linked once, without dup
         assert.equal((await db.query('SELECT * FROM public.event_editions WHERE legacy_event_id=$1', [manual])).rows.length, 0)
         await asUser(db, outsider)
         await assert.rejects(db.query('SELECT public.link_event_to_library($1)', [manual]), /Membership required/)
+    } finally { await db.close() }
+})
+
+test('participation history: attendees, stays and reviews belong to the company', async () => {
+    const db = await database()
+    const admin = '10000000-0000-4000-8000-000000000008'
+    const stranger = '10000000-0000-4000-8000-000000000009'
+    const otherOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000fd'
+    const pilotOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c000001'
+    try {
+        await db.exec(`RESET ROLE;
+            INSERT INTO auth.users(id,email) VALUES('${admin}','admin2@example.test'),('${stranger}','stranger2@example.test');
+            INSERT INTO public.organizations(id,name) VALUES('${otherOrg}','Other Co');
+            INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES('${admin}','admin','${pilotOrg}'),('${stranger}','admin','${otherOrg}');`)
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year) VALUES($1,'Ai4 2026',2026) RETURNING id", [series])).rows[0].id
+        const participation = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,'exhibitor','Owner') RETURNING id", [edition])).rows[0].id
+
+        // The company and the author come from the session, not from the request.
+        const person = (await db.query<{ id: string; organization_id: string; created_by: string; status: string; is_demo: boolean }>(
+            "INSERT INTO public.participation_attendees(participation_id,name,role,organization_id,created_by) VALUES($1,'Pat Former','booth_staff',$2,$3) RETURNING id, organization_id, created_by, status, is_demo",
+            [participation, otherOrg, colleague])).rows[0]
+        assert.deepEqual([person.organization_id, person.created_by, person.status, person.is_demo], [pilotOrg, owner, 'planned', false])
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,' pat former ')", [participation]), /duplicate key/)
+        // A linked account must be a member of the same company; a name alone is always allowed.
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id) VALUES($1,'Stranger',$2)", [participation, stranger]), /member of this company/)
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id) VALUES($1,'Outsider',$2)", [participation, outsider]), /member of this company/)
+        await db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id,role) VALUES($1,'Colleague',$2,'owner')", [participation, colleague])
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name,user_id) VALUES($1,'Colleague again',$2)", [participation, colleague]), /duplicate key/)
+
+        // Lodging: unknown amounts stay NULL; dates must be in order.
+        await asUser(db, colleague)
+        const stay = (await db.query<{ id: string; organization_id: string; total_minor: string | null; currency: string }>(
+            "INSERT INTO public.attendee_stays(attendee_id,hotel_name,check_in,check_out,organization_id) VALUES($1,'Venetian','2026-08-10','2026-08-13',$2) RETURNING id, organization_id, total_minor, currency",
+            [person.id, otherOrg])).rows[0]
+        assert.deepEqual([stay.organization_id, stay.total_minor, stay.currency], [pilotOrg, null, 'USD'])
+        await assert.rejects(db.query("INSERT INTO public.attendee_stays(attendee_id,hotel_name,check_in,check_out) VALUES($1,'Venetian','2026-08-13','2026-08-13')", [person.id]), /check constraint/)
+        await assert.rejects(db.query("INSERT INTO public.attendee_stays(attendee_id,hotel_name,total_minor) VALUES($1,'Venetian',-1)", [person.id]), /check constraint/)
+        await db.query('UPDATE public.attendee_stays SET nightly_rate_minor=18900, total_minor=56700 WHERE id=$1', [stay.id])
+
+        // One review per participation; the last editor is recorded.
+        await db.query("INSERT INTO public.participation_reviews(participation_id,rating,go_again,leads_captured,summary) VALUES($1,4,'yes',37,'Good booth traffic')", [participation])
+        await assert.rejects(db.query("INSERT INTO public.participation_reviews(participation_id,rating) VALUES($1,5)", [participation]), /duplicate key/)
+        await assert.rejects(db.query("UPDATE public.participation_reviews SET rating=6"), /check constraint/)
+        await asUser(db, owner)
+        await db.query("UPDATE public.participation_reviews SET to_improve='Book the hotel earlier'")
+        assert.deepEqual((await db.query<{ created_by: string; updated_by: string }>('SELECT created_by, updated_by FROM public.participation_reviews')).rows[0], { created_by: colleague, updated_by: owner })
+
+        // A row cannot be moved to another participation or company.
+        await db.query('UPDATE public.participation_attendees SET organization_id=$1, status=$2 WHERE id=$3', [otherOrg, 'attended', person.id])
+        assert.deepEqual((await db.query<{ organization_id: string; status: string }>('SELECT organization_id, status FROM public.participation_attendees WHERE id=$1', [person.id])).rows[0], { organization_id: pilotOrg, status: 'attended' })
+
+        // Another company and people outside any company see nothing and cannot attach to these rows.
+        await asUser(db, stranger)
+        for (const table of ['participation_attendees', 'attendee_stays', 'participation_reviews'])
+            assert.equal((await db.query(`SELECT * FROM public.${table}`)).rows.length, 0)
+        await assert.rejects(db.query("INSERT INTO public.attendee_stays(attendee_id,hotel_name) VALUES($1,'Other hotel')", [person.id]), /row-level security/)
+        assert.equal((await db.query("UPDATE public.participation_attendees SET name='x'")).affectedRows, 0)
+        // Each company keeps its own review of the same participation.
+        await db.query("INSERT INTO public.participation_reviews(participation_id,rating) VALUES($1,2)", [participation])
+        await asUser(db, outsider)
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,'Nobody')", [participation]), /Membership required/)
+        assert.equal((await db.query('SELECT * FROM public.participation_attendees')).rows.length, 0)
+
+        // Removing: the person who added the row or a company administrator.
+        await asUser(db, colleague)
+        assert.equal((await db.query('DELETE FROM public.participation_attendees WHERE id=$1', [person.id])).affectedRows, 0)
+        await asUser(db, admin)
+        assert.equal((await db.query('SELECT * FROM public.participation_reviews')).rows.length, 1)
+        assert.equal((await db.query('DELETE FROM public.participation_attendees WHERE id=$1', [person.id])).affectedRows, 1)
+        assert.equal((await db.query('SELECT * FROM public.attendee_stays')).rows.length, 0)
+
+        // Without a session the company must be given; demo rows are marked and removable in one statement.
+        await db.exec("RESET ROLE; SELECT set_config('request.jwt.claim.sub','',false)")
+        await assert.rejects(db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,'No company')", [participation]), /null value/)
+        await db.query("INSERT INTO public.participation_attendees(organization_id,participation_id,name,is_demo) VALUES($1,$2,'Alex Demo',true)", [pilotOrg, participation])
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount,is_demo) VALUES($1,'Demo booth',2500,true)", [participation])
+        assert.equal((await db.query('DELETE FROM public.participation_attendees WHERE is_demo')).affectedRows, 1)
+        assert.equal((await db.query('DELETE FROM public.participation_costs WHERE is_demo')).affectedRows, 1)
+        assert.equal((await db.query('SELECT * FROM public.participation_attendees')).rows.length, 1)
+    } finally { await db.close() }
+})
+
+test('the demo history script fills only empty participations, is marked and can be removed', async () => {
+    const db = await database()
+    const script = readFileSync('supabase/demo/participation_history_demo.sql', 'utf8')
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = async (year: number, start: string | null, end: string | null, type: string) => {
+            const id = (await db.query<{ id: string }>('INSERT INTO public.event_editions(series_id,name,year,start_date,end_date) VALUES($1,$2,$3,$4,$5) RETURNING id', [series, `Ai4 ${year}`, year, start, end])).rows[0].id
+            return (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,$2,'Owner') RETURNING id", [id, type])).rows[0].id
+        }
+        const past = await edition(2024, '2024-08-12', '2024-08-14', 'exhibitor')
+        const future = await edition(2099, '2099-08-10', '2099-08-12', 'sponsor')
+        const undated = await edition(2025, null, null, 'attendee')
+        const watching = await edition(2026, '2026-08-10', '2026-08-12', 'watching')
+        // Real rows that must be left alone.
+        await db.query("INSERT INTO public.participation_attendees(participation_id,name) VALUES($1,'Real Person')", [future])
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount) VALUES($1,'Booth',14000)", [past])
+
+        await db.exec("RESET ROLE; SELECT set_config('request.jwt.claim.sub','',false)")
+        await db.exec(script)
+        await db.exec(script)
+        const people = (await db.query<{ participation_id: string; name: string; is_demo: boolean; status: string }>('SELECT participation_id, name, is_demo, status FROM public.participation_attendees')).rows
+        assert.equal(people.filter((p) => p.participation_id === watching).length, 0)
+        assert.deepEqual(people.filter((p) => p.participation_id === future).map((p) => p.name), ['Real Person'])
+        assert.ok(people.filter((p) => p.participation_id === past).length >= 1)
+        assert.ok(people.filter((p) => p.is_demo).every((p) => p.name.endsWith('(demo)')))
+        assert.ok(people.filter((p) => p.participation_id === past).every((p) => p.status === 'attended'))
+        const stays = (await db.query<{ participation_id: string; check_in: string | null; nights: number | null; nightly_rate_minor: string; total_minor: string | null }>(
+            "SELECT a.participation_id, s.check_in::text, s.check_out - s.check_in AS nights, s.nightly_rate_minor, s.total_minor FROM public.attendee_stays s JOIN public.participation_attendees a ON a.id = s.attendee_id")).rows
+        const pastStay = stays.find((s) => s.participation_id === past)!
+        assert.deepEqual([pastStay.check_in, pastStay.nights, Number(pastStay.total_minor)], ['2024-08-11', 4, Number(pastStay.nightly_rate_minor) * 4])
+        // No dates, no total: unknown stays unknown.
+        assert.equal(stays.find((s) => s.participation_id === undated)!.total_minor, null)
+        assert.deepEqual((await db.query<{ participation_id: string }>('SELECT participation_id FROM public.participation_reviews ORDER BY 1')).rows.map((r) => r.participation_id).sort(), [past, undated].sort())
+        assert.equal((await db.query('SELECT * FROM public.participation_costs WHERE is_demo AND participation_id=$1', [past])).rows.length, 0)
+
+        await db.exec('DELETE FROM public.participation_attendees WHERE is_demo; DELETE FROM public.participation_reviews WHERE is_demo; DELETE FROM public.participation_costs WHERE is_demo;')
+        assert.deepEqual((await db.query<{ name: string }>('SELECT name FROM public.participation_attendees')).rows.map((r) => r.name), ['Real Person'])
+        assert.equal((await db.query('SELECT * FROM public.attendee_stays')).rows.length, 0)
+        assert.equal((await db.query('SELECT * FROM public.participation_reviews')).rows.length, 0)
+        assert.deepEqual((await db.query<{ item: string }>('SELECT item FROM public.participation_costs')).rows.map((r) => r.item), ['Booth'])
+    } finally { await db.close() }
+})
+
+test('administrators add, promote and remove members of their own company only', async () => {
+    const db = await database()
+    const admin = '10000000-0000-4000-8000-00000000000a'
+    const newcomer = '10000000-0000-4000-8000-00000000000b'
+    const unconfirmed = '10000000-0000-4000-8000-00000000000c'
+    const stranger = '10000000-0000-4000-8000-00000000000d'
+    const otherOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c0000fc'
+    const pilotOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c000001'
+    const members = async () => (await db.query<{ user_id: string; role: string; supervisor_user_id: string | null }>('SELECT user_id, role, supervisor_user_id FROM public.list_org_members()')).rows
+    try {
+        await db.exec(`RESET ROLE;
+            INSERT INTO auth.users(id,email) VALUES('${admin}','admin3@example.test'),('${newcomer}','New.Person@Example.test'),('${stranger}','stranger3@example.test');
+            INSERT INTO auth.users(id,email,email_confirmed_at) VALUES('${unconfirmed}','unconfirmed@example.test',NULL);
+            INSERT INTO public.organizations(id,name) VALUES('${otherOrg}','Other Co');
+            INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES('${admin}','admin','${pilotOrg}'),('${stranger}','admin','${otherOrg}');`)
+
+        // Members cannot manage members, and nobody can write the table directly.
+        await asUser(db, colleague)
+        await assert.rejects(db.query("SELECT public.add_org_member('new.person@example.test')"), /Only an administrator/)
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'admin')", [colleague]), /Only an administrator/)
+        await assert.rejects(db.query('SELECT public.remove_org_member($1)', [owner]), /Only an administrator/)
+        await asUser(db, admin)
+        await assert.rejects(db.query("INSERT INTO public.eventra_members(user_id,role,organization_id) VALUES($1,'admin',$2)", [newcomer, pilotOrg]), /permission denied/)
+        await assert.rejects(db.query("UPDATE public.eventra_members SET role='member'"), /permission denied/)
+
+        // Adding needs a real, confirmed account that is not in use elsewhere.
+        await assert.rejects(db.query("SELECT public.add_org_member('nobody@example.test')"), /sign up first/)
+        await assert.rejects(db.query("SELECT public.add_org_member('not an email')"), /full email address/)
+        await assert.rejects(db.query("SELECT public.add_org_member('unconfirmed@example.test')"), /not confirmed its email/)
+        await assert.rejects(db.query("SELECT public.add_org_member('stranger3@example.test')"), /already in use/)
+        await assert.rejects(db.query("SELECT public.add_org_member('owner@example.test')"), /already a member/)
+        await assert.rejects(db.query("SELECT public.add_org_member('new.person@example.test','owner')"), /member or admin/)
+        await assert.rejects(db.query("SELECT public.add_org_member('new.person@example.test','member',$1)", [stranger]), /same company/)
+        // Email case and spaces do not matter; the supervisor is set in the same step.
+        assert.equal((await db.query<{ id: string }>("SELECT public.add_org_member('  NEW.person@example.TEST ','member',$1) AS id", [owner])).rows[0].id, newcomer)
+        assert.deepEqual((await members()).find((m) => m.user_id === newcomer), { user_id: newcomer, role: 'member', supervisor_user_id: owner })
+        await asUser(db, newcomer)
+        assert.equal((await db.query<{ ok: boolean }>('SELECT public.is_eventra_member() AS ok')).rows[0].ok, true)
+        assert.equal((await db.query<{ org: string }>('SELECT public.current_org_id() AS org')).rows[0].org, pilotOrg)
+
+        // Roles: only in the same company, and never down to zero administrators.
+        await asUser(db, admin)
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'member')", [stranger]), /Member not found/)
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'member')", [admin]), /at least one administrator/)
+        await db.query("SELECT public.set_org_member_role($1,'admin')", [newcomer])
+        await db.query("SELECT public.set_org_member_role($1,'member')", [admin])
+        await assert.rejects(db.query("SELECT public.set_org_member_role($1,'admin')", [admin]), /Only an administrator/)
+        await asUser(db, newcomer)
+        await db.query("SELECT public.set_org_member_role($1,'admin')", [admin])
+
+        // Removing: not yourself, not another company; the payer and supervisor links are cleared.
+        await db.query('UPDATE public.organizations SET payer_user_id=$1', [owner])
+        await assert.rejects(db.query('SELECT public.remove_org_member($1)', [newcomer]), /cannot remove yourself/)
+        await assert.rejects(db.query('SELECT public.remove_org_member($1)', [stranger]), /Member not found/)
+        await db.query('SELECT public.remove_org_member($1)', [owner])
+        assert.equal((await members()).some((m) => m.user_id === owner), false)
+        assert.equal((await members()).find((m) => m.user_id === newcomer)?.supervisor_user_id, null)
+        assert.equal((await db.query<{ payer_user_id: string | null }>('SELECT payer_user_id FROM public.organizations')).rows[0].payer_user_id, null)
+        // The removed person loses access; what they created stays.
+        await asUser(db, owner)
+        assert.equal((await db.query<{ ok: boolean }>('SELECT public.is_eventra_member() AS ok')).rows[0].ok, false)
+        assert.equal((await db.query('SELECT * FROM public.events')).rows.length, 0)
+        await asUser(db, admin)
+        assert.equal((await db.query('SELECT * FROM public.events WHERE id=$1', [event])).rows.length, 1)
+        // They can be added back, without their old settings.
+        await db.query("SELECT public.add_org_member('owner@example.test')")
+        assert.deepEqual((await members()).find((m) => m.user_id === owner), { user_id: owner, role: 'member', supervisor_user_id: null })
+
+        // The other company is untouched throughout.
+        await asUser(db, stranger)
+        assert.deepEqual(await members(), [{ user_id: stranger, role: 'admin', supervisor_user_id: null }])
+    } finally { await db.close() }
+})
+
+test('how the company takes part stays the same on the event and on its participation record', async () => {
+    const db = await database()
+    const engagement = async (id: string) => (await db.query<{ engagement_type: string | null }>('SELECT engagement_type FROM public.events WHERE id=$1', [id])).rows[0].engagement_type
+    const part = async (id: string) => (await db.query<{ participation_type: string; owner_id: string | null; owner_names: string | null }>('SELECT participation_type, owner_id, owner_names FROM public.company_participations WHERE id=$1', [id])).rows[0]
+    const newEvent = async (name: string, eng: string | null) => (await db.query<{ id: string }>("INSERT INTO public.events(name,event_type,owner_id,engagement_type) VALUES($1,'Summit',$2,$3) RETURNING id", [name, owner, eng])).rows[0].id
+    try {
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = async (year: number, legacy: string | null = null) => (await db.query<{ id: string }>('INSERT INTO public.event_editions(series_id,name,year,legacy_event_id) VALUES($1,$2,$3,$4) RETURNING id', [series, `Ai4 ${year}`, year, legacy])).rows[0].id
+
+        // Linked through event_id. A new "watching" record takes the event's existing choice, with an owner.
+        const e1 = await newEvent('Ai4 2027', 'Attend')
+        const p1 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,event_id) VALUES($1,'watching',$2) RETURNING id", [await edition(2027), e1])).rows[0].id
+        assert.deepEqual(await part(p1), { participation_type: 'attendee', owner_id: owner, owner_names: null })
+        assert.equal(await engagement(e1), 'Attend')
+
+        // Participation -> event, for every type.
+        for (const [type, shown] of [['sponsor', 'Sponsor'], ['exhibitor', 'Exhibit'], ['speaker', 'Speaking'], ['attendee', 'Attend'], ['watching', 'Follow'], ['declined', 'Follow'], ['withdrawn', 'Follow'], ['not_pursued', 'Follow']]) {
+            await db.query('UPDATE public.company_participations SET participation_type=$1 WHERE id=$2', [type, p1])
+            assert.equal(await engagement(e1), shown, type)
+        }
+        // "Follow" on the event never reopens a decision not to go; a real change does.
+        assert.equal((await part(p1)).participation_type, 'not_pursued')
+        await db.query("UPDATE public.events SET name='Ai4 2027 (renamed)', engagement_type='Follow' WHERE id=$1", [e1])
+        assert.equal((await part(p1)).participation_type, 'not_pursued')
+        // Event -> participation, by a colleague who does not own the event.
+        await asUser(db, colleague)
+        for (const [shown, type] of [['Sponsor', 'sponsor'], ['Exhibit', 'exhibitor'], ['Speaking', 'speaker'], ['Attend', 'attendee'], ['Follow', 'watching']]) {
+            await db.query('UPDATE public.events SET engagement_type=$1 WHERE id=$2', [shown, e1])
+            assert.equal((await part(p1)).participation_type, type, shown)
+        }
+        // Clearing the engagement leaves the record as it is.
+        await db.query('UPDATE public.events SET engagement_type=NULL WHERE id=$1', [e1])
+        assert.equal((await part(p1)).participation_type, 'watching')
+
+        // Linked through the edition's legacy_event_id, with no owner on the record yet.
+        await asUser(db, owner)
+        const e2 = await newEvent('Ai4 2026', null)
+        const p2 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type) VALUES($1,'watching') RETURNING id", [await edition(2026, e2)])).rows[0].id
+        // Being in the library does not label an unmarked event "Follow"...
+        assert.equal(await engagement(e2), null)
+        // ...but a decision on either side reaches the other; the person who decided becomes the owner.
+        await asUser(db, colleague)
+        await db.query("UPDATE public.events SET engagement_type='Exhibit' WHERE id=$1", [e2])
+        assert.deepEqual(await part(p2), { participation_type: 'exhibitor', owner_id: colleague, owner_names: null })
+        await db.query("UPDATE public.company_participations SET participation_type='sponsor' WHERE id=$1", [p2])
+        assert.equal(await engagement(e2), 'Sponsor')
+
+        // With no session, taking part is recorded as not assigned rather than failing.
+        await db.exec("RESET ROLE; SELECT set_config('request.jwt.claim.sub','',false)")
+        const e3 = await newEvent('Ai4 2025', null)
+        const p3 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type) VALUES($1,'watching') RETURNING id", [await edition(2025, e3)])).rows[0].id
+        await db.query("UPDATE public.events SET engagement_type='Attend' WHERE id=$1", [e3])
+        assert.deepEqual(await part(p3), { participation_type: 'attendee', owner_id: null, owner_names: 'Not assigned' })
+
+        // An existing record that gets linked to an event later: a decided record wins, a watching one adopts the event's.
+        const e4 = await newEvent('Ai4 2024', 'Attend')
+        const p4 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,'sponsor','Owner') RETURNING id", [await edition(2024)])).rows[0].id
+        await db.query('UPDATE public.company_participations SET event_id=$1 WHERE id=$2', [e4, p4])
+        assert.equal(await engagement(e4), 'Sponsor')
+        const e5 = await newEvent('Ai4 2023', 'Speaking')
+        const p5 = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type) VALUES($1,'watching') RETURNING id", [await edition(2023)])).rows[0].id
+        await db.query('UPDATE public.company_participations SET event_id=$1 WHERE id=$2', [e5, p5])
+        assert.equal((await part(p5)).participation_type, 'speaker')
+        assert.equal(await engagement(e5), 'Speaking')
+
+        // The one-time alignment: the record wins, unmarked events are left alone, and it reports what changed.
+        await db.exec(`SET session_replication_role = replica;
+            UPDATE public.events SET engagement_type='Attend' WHERE id='${e4}';
+            UPDATE public.events SET engagement_type=NULL WHERE id='${e5}';
+            UPDATE public.events SET engagement_type='Follow' WHERE id='${e1}';
+            UPDATE public.company_participations SET participation_type='declined' WHERE id='${p1}';
+            SET session_replication_role = DEFAULT;`)
+        assert.equal((await db.query<{ n: number }>('SELECT public.align_event_engagement() AS n')).rows[0].n, 1)
+        assert.deepEqual([await engagement(e4), await engagement(e5), await engagement(e1)], ['Sponsor', null, 'Follow'])
+        assert.equal((await db.query<{ n: number }>('SELECT public.align_event_engagement() AS n')).rows[0].n, 0)
+        await asUser(db, owner)
+        await assert.rejects(db.query('SELECT public.align_event_engagement()'), /permission denied/)
+    } finally { await db.close() }
+})
+
+test('an event added to the library keeps how the company already takes part', async () => {
+    const db = await database()
+    const result = JSON.stringify({ search: { name: 'HLTH 2028', sources: [{ kind: 'official_edition', url: 'https://www.hlth.com/2028' }], resolved: { organizer: { value: 'HLTH Inc.', status: 'verified', evidence: [] }, series: { value: null, status: 'unknown', evidence: [] } } } })
+    try {
+        await asUser(db, colleague)
+        const created = (await db.query<{ id: string }>("INSERT INTO public.events(name,event_type,owner_id,start_date,end_date,engagement_type,metadata) VALUES('HLTH 2028','Summit',$1,'2028-10-15','2028-10-17','Exhibit',$2) RETURNING id", [colleague, result])).rows[0].id
+        const row = (await db.query<{ participation_type: string; owner_id: string; engagement_type: string }>('SELECT p.participation_type, p.owner_id, e.engagement_type FROM public.company_participations p JOIN public.events e ON e.id = p.event_id WHERE e.id=$1', [created])).rows[0]
+        assert.deepEqual(row, { participation_type: 'exhibitor', owner_id: colleague, engagement_type: 'Exhibit' })
+        // An event with nothing marked is on the list as watching, and stays unmarked.
+        const plain = (await db.query<{ id: string }>("INSERT INTO public.events(name,event_type,owner_id,start_date,metadata) VALUES('HLTH 2029','Summit',$1,'2029-10-15',$2) RETURNING id", [colleague, result.replace('2028', '2029')])).rows[0].id
+        assert.deepEqual((await db.query<{ participation_type: string; engagement_type: string | null }>('SELECT p.participation_type, e.engagement_type FROM public.company_participations p JOIN public.events e ON e.id = p.event_id WHERE e.id=$1', [plain])).rows[0], { participation_type: 'watching', engagement_type: null })
+    } finally { await db.close() }
+})
+
+test('history import: administrators only, all or nothing, never overwrites, and can be undone', async () => {
+    const db = await database()
+    const pilotOrg = '7d0c3a52-5b8e-4c3e-9f1a-0a5e1c000001'
+    const count = async (table: string) => Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM public.${table}`)).rows[0].n)
+    try {
+        await db.exec(`RESET ROLE; UPDATE public.eventra_members SET role='admin' WHERE user_id='${owner}'; UPDATE public.eventra_members SET role='member' WHERE user_id='${colleague}';`)
+        await asUser(db, owner)
+        const series = (await db.query<{ id: string }>("INSERT INTO public.event_series(name) VALUES('Ai4') RETURNING id")).rows[0].id
+        const edition = (await db.query<{ id: string }>("INSERT INTO public.event_editions(series_id,name,year) VALUES($1,'Ai4 2025',2025) RETURNING id", [series])).rows[0].id
+        const participation = (await db.query<{ id: string }>("INSERT INTO public.company_participations(edition_id,participation_type,owner_names) VALUES($1,'attendee','Owner') RETURNING id", [edition])).rows[0].id
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount,currency) VALUES($1,'Booth fee',12000,'USD')", [participation])
+        await db.query("INSERT INTO public.participation_costs(participation_id,item,amount,currency,is_demo) VALUES($1,'Demo cost',1,'USD',true)", [participation])
+        await db.query("INSERT INTO public.participation_attendees(participation_id,name,is_demo) VALUES($1,'Alex (demo)',true)", [participation])
+        await db.query("INSERT INTO public.participation_reviews(participation_id,organization_id,rating,summary) VALUES($1,$2,4,'Kept')", [participation, pilotOrg])
+
+        const items = [
+            {
+                edition_id: edition, participation_type: 'exhibitor', set_type: true, stage: 'completed', owner_names: 'Someone else',
+                costs: [{ item: ' booth FEE ', amount: 12000, currency: 'USD', notes: 'row 2' }, { item: 'Shipping', amount: 850.5, currency: 'USD', notes: 'row 2' }],
+                attendees: [{ name: 'Ana Li', role: 'attendee', status: 'attended', stay: { hotel_name: 'Venetian', check_in: '2025-08-10', check_out: '2025-08-13', total_minor: 90000, currency: 'USD' } }, { name: 'Bo Chen', status: 'attended' }],
+                review: { rating: 2, leads_captured: 40, summary: 'From the file' },
+            },
+            {
+                new_edition: { series_id: series, name: 'Ai4 2024', year: 2024, start_date: '2024-08-12', end_date: '2024-08-14', city: 'Las Vegas' },
+                participation_type: 'attendee', owner_names: 'Ana Li', costs: [{ item: 'Tickets', amount: 1500, currency: 'USD' }], attendees: [],
+            },
+            {
+                new_edition: { series_name: 'HLTH', name: 'HLTH 2024', year: 2024 },
+                participation_type: 'watching', costs: [], attendees: [],
+            },
+        ]
+
+        await asUser(db, colleague)
+        await assert.rejects(db.query('SELECT public.apply_history_import($1,$2)', ['tracker.xlsx', JSON.stringify(items)]), /Only an administrator/)
+        await asUser(db, outsider)
+        await assert.rejects(db.query('SELECT public.apply_history_import($1,$2)', ['tracker.xlsx', JSON.stringify(items)]), /Only an administrator/)
+
+        // One bad row leaves nothing behind, not even the import record or a new library entry.
+        await asUser(db, owner)
+        const broken = [...items, { new_edition: { series_name: 'Broken', name: 'Broken 2024', year: 2024 }, costs: [], attendees: [] }]
+        await assert.rejects(db.query('SELECT public.apply_history_import($1,$2)', ['tracker.xlsx', JSON.stringify(broken)]), /how the company took part/)
+        assert.equal(await count('history_imports'), 0)
+        assert.equal(await count('participation_costs'), 2)
+        assert.equal((await db.query("SELECT 1 FROM public.event_series WHERE name IN ('HLTH','Broken')")).rows.length, 0)
+
+        const result = (await db.query<{ r: any }>('SELECT public.apply_history_import($1,$2) AS r', ['tracker.xlsx', JSON.stringify(items)])).rows[0].r
+        assert.deepEqual({ events: result.events, participations: result.participations, costs: result.costs, people: result.people, stays: result.stays, reviews: result.reviews, skipped: result.skipped },
+            { events: 3, participations: 2, costs: 2, people: 2, stays: 1, reviews: 1, skipped: 1 })
+        assert.equal(result.created_editions.length, 2)
+        assert.equal(result.created_series.length, 1)
+
+        // The existing cost was not doubled, the placeholders are gone, and the recorded review kept its own values.
+        assert.deepEqual((await db.query<{ item: string }>('SELECT item FROM public.participation_costs WHERE participation_id=$1 ORDER BY item', [participation])).rows.map((r) => r.item), ['Booth fee', 'Shipping'])
+        assert.deepEqual((await db.query<{ name: string; organization_id: string; created_by: string }>('SELECT name, organization_id, created_by FROM public.participation_attendees WHERE participation_id=$1 ORDER BY name', [participation])).rows,
+            [{ name: 'Ana Li', organization_id: pilotOrg, created_by: owner }, { name: 'Bo Chen', organization_id: pilotOrg, created_by: owner }])
+        assert.deepEqual((await db.query('SELECT rating, leads_captured, summary FROM public.participation_reviews WHERE participation_id=$1', [participation])).rows[0], { rating: 4, leads_captured: 40, summary: 'Kept' })
+        assert.deepEqual((await db.query('SELECT participation_type, owner_names FROM public.company_participations WHERE id=$1', [participation])).rows[0], { participation_type: 'exhibitor', owner_names: 'Owner' })
+        assert.deepEqual((await db.query("SELECT year, status, date_precision, city FROM public.event_editions WHERE name='Ai4 2024'")).rows[0], { year: 2024, status: 'completed', date_precision: 'exact', city: 'Las Vegas' })
+
+        // Importing the same file again adds nothing.
+        const again = (await db.query<{ r: any }>('SELECT public.apply_history_import($1,$2) AS r', ['tracker.xlsx', JSON.stringify(items)])).rows[0].r
+        assert.deepEqual({ costs: again.costs, people: again.people, stays: again.stays, participations: again.participations, editions: again.created_editions.length }, { costs: 0, people: 0, stays: 0, participations: 0, editions: 0 })
+
+        // Members see the record of imports but cannot write it or undo one.
+        await asUser(db, colleague)
+        assert.equal((await db.query('SELECT 1 FROM public.history_imports')).rows.length, 2)
+        await assert.rejects(db.query("INSERT INTO public.history_imports(organization_id,file_name) VALUES($1,'x')", [pilotOrg]), /permission denied/)
+        await assert.rejects(db.query('SELECT public.undo_history_import($1)', [result.import_id]), /Only an administrator/)
+        await asUser(db, outsider)
+        assert.equal((await db.query('SELECT 1 FROM public.history_imports')).rows.length, 0)
+
+        await asUser(db, owner)
+        const undone = (await db.query<{ r: any }>('SELECT public.undo_history_import($1) AS r', [result.import_id])).rows[0].r
+        assert.deepEqual(undone, { costs: 2, people: 2, stays: 1, reviews: 0, participations: 2, editions: 2 })
+        assert.deepEqual((await db.query<{ item: string }>('SELECT item FROM public.participation_costs ORDER BY item')).rows.map((r) => r.item), ['Booth fee'])
+        assert.equal(await count('participation_attendees'), 0)
+        assert.equal((await db.query("SELECT 1 FROM public.event_series WHERE name='HLTH'")).rows.length, 0)
+        assert.equal((await db.query("SELECT 1 FROM public.event_editions WHERE name='Ai4 2025'")).rows.length, 1)
+        await assert.rejects(db.query('SELECT public.undo_history_import($1)', [result.import_id]), /already undone/)
     } finally { await db.close() }
 })

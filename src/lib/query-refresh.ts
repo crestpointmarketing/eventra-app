@@ -5,6 +5,8 @@ import type { QueryClient } from '@tanstack/react-query'
 const EVENT_DATA_KEYS = [
     ['events'], ['event'], ['eventpulse-events'], ['eventpulse-task-summary'], ['eventpulse-review-count'],
     ['tasks'], ['task'],
+    // How the company takes part is mirrored between an event and its library participation.
+    ['atlas'], ['my-events'],
 ]
 
 /** Mark all event- and task-derived queries stale after a write that affects them. */

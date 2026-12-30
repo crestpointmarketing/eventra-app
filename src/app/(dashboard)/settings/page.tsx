@@ -2,7 +2,7 @@
 
 import { PageTransition } from '@/components/animations/page-transition'
 import { Card } from '@/components/ui/card'
-import { Brain, User, Bell, Shield, Plane } from 'lucide-react'
+import { Brain, User, Users, Bell, Shield, Plane } from 'lucide-react'
 import Link from 'next/link'
 
 export default function SettingsPage() {
@@ -16,8 +16,16 @@ export default function SettingsPage() {
             available: true
         },
         {
+            title: 'Members',
+            description: 'Who has access, their roles, supervisors and the payer',
+            icon: Users,
+            href: '/settings/members',
+            color: 'indigo',
+            available: true
+        },
+        {
             title: 'Travel',
-            description: 'Your home airport, the company travel policy, supervisors and the payer',
+            description: 'Your home airport and the company travel policy',
             icon: Plane,
             href: '/settings/travel',
             color: 'blue',

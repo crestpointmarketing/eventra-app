@@ -49,9 +49,10 @@ Discover（AI 搜索 + 官网证据核验）
 | 侧栏菜单 | 路由 | 主要文件 | 说明 |
 |---|---|---|---|
 | Discover | `/discover?view=discover` | `components/events/find-events-view.tsx` | AI 活动搜索；两种模式：Discover events / Find a specific event |
-| My Events | `/discover?view=portfolio`（默认） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
+| （My Events 的 Portfolio 标签） | `/discover?view=portfolio`（`/discover` 的默认视图） | `app/(dashboard)/discover/page.tsx` | 活动组合表格、筛选、批量操作、导出；`?view=insights` 为洞察页 |
 | Eventra Library | `/library`、`/library/[id]`（旧地址 `/atlas` 永久跳转） | `app/(dashboard)/library/*`、`components/atlas/*` | 展会库：每届展会的全部信息、上传资料解析、官网抓取、公司参与与费用（见 8.4） |
 | Trips | `/trips`、`/trips/new`、`/trips/[id]`、`/settings/travel` | `app/(dashboard)/trips/*`、`components/trips/*` | 出差申请：员工规划门票/机票/酒店/其他费用 → 主管审批 → 付款负责人办理（见 8.5） |
+| My Events | `/my-events`、`/my-events/[id]` | `app/(dashboard)/my-events/*`、`components/my-events/*`、`lib/my-events/history.ts` | 公司与每个展会的历年档案：是否参加、费用、谁参加、住宿、复盘（见 8.6）。**侧栏 My Events 打开的就是这里**；页内标签可切到 Portfolio，Portfolio 标签栏的「History by event」可切回 |
 | Review | `/discover?view=review` | `components/events/review-queue-view.tsx` | 搜索结果审核队列（批准/拒绝） |
 | Overview | `/dashboard` | `app/(dashboard)/dashboard/page.tsx` | 周/月/年日历（.ics 导出）、统计卡 |
 | Leads | `/leads`、`/leads/[id]` | `app/(dashboard)/leads/...` | 线索列表、详情、AI、邮件 |
@@ -110,18 +111,14 @@ Supabase CLI 新版注意：`db query` 用 `--remote`（`--linked` 已弃用）�
 
 ### 2.5 管理团队成员与管理员
 
-没有应用内成员管理。授权方式（在 Supabase SQL 编辑器执行）：
+在应用里做：**Settings → Members**（`app/(dashboard)/settings/members/page.tsx`，迁移 `20261211020000_member_management.sql`）。管理员可以加人、改角色、移除、设主管和付款负责人；普通成员只读。
 
-```sql
--- 加入团队（用户须先注册）
-insert into public.eventra_members(user_id)
-select id from auth.users where lower(email) = 'someone@example.com';
--- 设为管理员（可增删改所有人的记录）
-update public.eventra_members set role = 'admin'
-where user_id = (select id from auth.users where lower(email) = 'someone@example.com');
-```
+- 加人 = 给**已注册并已确认邮箱**的账号开通访问（`add_org_member(email, role, supervisor)`）。系统不发邀请邮件：对方先在登录页注册，管理员再输入同一个邮箱。加人时必须选主管（或明确选「没有」），否则对方无法提交出差。
+- 改角色 `set_org_member_role`：每家公司至少保留一个管理员。移除 `remove_org_member`：不能移除自己；只收回访问，账号和他创建的数据都保留，他担任的付款人和主管关系被清空。
+- 三个函数都只对本公司管理员开放、只动本公司成员；`eventra_members` 仍然不能从前端直接写。
+- 直接用 SQL 加人时注意 `eventra_members.organization_id` 必填（旧的 `insert into eventra_members(user_id)` 写法会失败）。
 
-当前成员与角色以数据库为准（`select u.email, m.role from eventra_members m join auth.users u on u.id = m.user_id`）。仓库是公开的，不要在任何提交里写入账号、密码或密钥。
+当前成员与角色以数据库为准。仓库是公开的，不要在任何提交里写入账号、密码或密钥。
 
 ---
 
@@ -239,7 +236,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 | 表 | 用途 | 关键列 / 注意 |
 |---|---|---|
-| `events` | 活动组合 | `owner_id`（必填，无 FK，所有权键）；`name`、`event_type`（自由文本，分类见 `lib/events/taxonomy.ts`）；`status`（无约束：draft/planning/planned/upcoming/live/completed/canceled）；`start_date`/`end_date`（date，CHECK end≥start）；`engagement_type`（CHECK：Sponsor/Exhibit/Attend/Speaking/Follow）；`discovery_priority`（High/Medium/Low）；`source`（manual/ai_discovered）；`url` **和** `website_url`（重复列：`eventInsert` 与编辑页写两列同值；AI 导入和队列批准只写 `website_url`，`url` 为空。读取时用 `website_url ?? url`）；`metadata.search`（导入的完整搜索结果，含 `editionKey`/`seriesKey`）；`share_token`/`share_expires_at`；预算与目标/实际线索、收入；`deleted_at`（部分代码遵守）；时间戳是 `timestamp without time zone`，**无 updated_at 触发器** |
+| `events` | 活动组合 | `owner_id`（必填，无 FK，所有权键）；`name`、`event_type`（自由文本，分类见 `lib/events/taxonomy.ts`）；`status`（无约束：draft/planning/planned/upcoming/live/completed/canceled）；`start_date`/`end_date`（date，CHECK end≥start）；`engagement_type`（CHECK：Sponsor/Exhibit/Attend/Speaking/Follow；**是参与记录的镜像**，由触发器与 `company_participations.participation_type` 双向同步，见 8.6）；`discovery_priority`（High/Medium/Low）；`source`（manual/ai_discovered）；`url` **和** `website_url`（重复列：`eventInsert` 与编辑页写两列同值；AI 导入和队列批准只写 `website_url`，`url` 为空。读取时用 `website_url ?? url`）；`metadata.search`（导入的完整搜索结果，含 `editionKey`/`seriesKey`）；`share_token`/`share_expires_at`；预算与目标/实际线索、收入；`deleted_at`（部分代码遵守）；时间戳是 `timestamp without time zone`，**无 updated_at 触发器** |
 | `tasks` | 活动任务 | `event_id` 必填（级联删除）；`assigned_to`（→ users，所有权键）；`status` CHECK：draft/pending/in_progress/review/done/archived；`priority`：low/medium/high/urgent；`payment_status`：unpaid/partial/paid；`due_date`、`estimated_cost`、`actual_cost`、`vendor_company`、`contact_person`、`completed_at`、`archived_at`；`description` 内嵌 module/reminder 标记 |
 | `task_checklist_items` | 任务清单 | `task_id`、`title`、`is_completed`、`position` |
 | `task_collaborators` | 任务协作者 | `task_id`、`user_id`、`role`（UI 未使用） |
@@ -270,6 +267,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 | `edition_facts`、`edition_changes` | 每个字段值的出处与原文引用；检测到的变更与审核状态 |
 | `company_participations`、`participation_costs` | 公司与某一届的关系（watching/exhibitor/sponsor/attendee/speaker/declined/withdrawn/not_pursued，阶段 initial→completed），可选关联 `events`；费用明细 |
 | `company_watchlist` | 竞品 / 目标客户 / 伙伴标注 |
+| `participation_attendees`、`attendee_stays`、`participation_reviews` | 公司历年档案（迁移 `20261211010000`）：每届谁参加（可关联成员，也可只写名字）、每人的住宿（金额按「分」，未知为 NULL）、会后复盘（评分、明年是否再去、线索数）。**按公司隔离**：`organization_id` 由触发器从会话取，不信请求里的值；添加人或本公司管理员可删 |
 | 视图 `atlas_missing_required` | 每届仍缺的“必有”字段（必有字段在表里允许为空，以便先存半成品） |
 
 权限：成员可读写，只有管理员能删除，worker 用 service role。
@@ -315,7 +313,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 ### 6.4 新迁移的写法要求
 
 - 文件名 `YYYYMMDDHHMMSS_描述.sql`，排序在已有文件之后；用 `BEGIN; ... COMMIT;` 包裹。
-- **必须能在 PGlite 测试环境跑通**：只可使用测试桩提供的角色 anon/authenticated/service_role、`auth.users(id, email, raw_user_meta_data)`、`auth.uid()`、`auth.email()`、`auth.role()`、`extensions.uuid_generate_v4()`、`storage.buckets`、`storage.foldername()`、`storage.objects(bucket_id, name)`；不要 `CREATE EXTENSION`、`auth.jwt()`、pg_cron、pg_net、vault。
+- **必须能在 PGlite 测试环境跑通**：只可使用测试桩提供的角色 anon/authenticated/service_role、`auth.users(id, email, raw_user_meta_data, email_confirmed_at)`、`auth.uid()`、`auth.email()`、`auth.role()`、`extensions.uuid_generate_v4()`、`storage.buckets`、`storage.foldername()`、`storage.objects(bucket_id, name)`；不要 `CREATE EXTENSION`、`auth.jwt()`、pg_cron、pg_net、vault。
 - 替换已有函数前，先对比线上版本和仓库版本是否一致（曾发生过线上手动建过函数、迁移记录缺失的情况，需要 `supabase migration repair`）。
 - 在 `tests/database.test.ts` 加对应测试（用 `asUser(db, id)` 切换身份）。
 
@@ -386,7 +384,7 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 
 **页面**
 - `/library`（`app/(dashboard)/library/page.tsx`）：Upcoming / Past / Dates TBA / All 标签；搜索、参与情况、类别、年份、「缺必填信息」「有待审核更新」筛选；筛选写在 URL（`lib/atlas/filter.ts`）。
-- `/library/[id]`：一届展会的全部信息。有数据的分组显示成卡片，没有数据的分组合成一行「Not collected yet」。右侧是公司层（`participation-panel.tsx`：参与方式、阶段、费用，管理员才显示删除）和主办方联系人。编辑展会信息用 `edition-edit-dialog.tsx`（系列字段对所有届生效，会明确提示）。
+- `/library/[id]`：一届展会的全部信息。有数据的分组显示成卡片，没有数据的分组合成一行「Not collected yet」。右侧是一张只读的公司卡片（`participation-panel.tsx`：是否有记录、负责人、费用合计，链接到 My Events 编辑）和主办方联系人。编辑展会信息用 `edition-edit-dialog.tsx`（系列字段对所有届生效，会明确提示）。
 
 **两条数据来源，规则相同：每个值都必须逐字引用原文**（`lib/atlas/extraction.ts`）
 1. **上传资料**（`documents-section.tsx` → `POST /api/atlas/documents/[id]/parse`）：文件存私有桶 `atlas-documents`（25MB；PDF/Word/Excel/txt/eml/图片）；同一届重复上传同一文件会提示（按 sha256）。合同、发票、平面图和图片只存不读。读取 = `document-text.ts` 抽文本（PDF 带 `[[page N]]` 页码）→ gpt-4o-mini 严格结构化输出（`EXTRACTION_JSON_SCHEMA`）→ `parseRawExtraction` 逐项校验 → `verifyExtraction` 核对引用。结果存 `edition_documents.extraction`，状态 `review`，**人工勾选后**由 RPC `apply_atlas_document` 一次性写入（全有或全无，只能一次）。
@@ -408,6 +406,11 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 - 有的官网拒绝机器请求（如 amia.org 返回 403）。不要伪装浏览器；这类展会靠上传资料。官网上的 PDF 招展书目前不自动下载。
 - 种子数据：2026-12-07 从 Eventra 107 条活动（`legacy_event_id` 关联，DIW 两条合并为一届）和 OneSource_2026_Events_Tracker 导入。导入脚本含联系人邮箱等内部信息，**不在仓库里**。
 - Eventra 里标为参展/赞助但追踪表没有记录的 13 场，参与记录是 `watching` 并在决策备注里写明「待确认」。
+
+**展会库与 My Events 的分工（2026-12-11 定）**
+- 展会库只放展会本身历年的客观信息，不绑定任何公司；My Events 是公司层：历年是否参加、费用、住宿、谁参加、复盘。展会库详情页右侧只留一张只读卡片链接到 My Events，公司数据的编辑都在 My Events。
+- `company_participations` / `participation_costs` 还没有 `organization_id`（`edition_id` 全局唯一），第二家公司接入前要改。
+- demo 数据：`supabase/demo/participation_history_demo.sql` 手工执行，只填还没有记录的参与，全部 `is_demo = true`、名字以 `(demo)` 结尾；文件头有清除语句。界面显示这些行时必须标出 Demo。
 
 **常见改动**
 - 加一个展会字段：迁移加列 → `types.ts` / `api/atlas.ts` 读取 → 详情页显示 → 若要抽取，在 `extraction.ts` 的 `FACT_VALUES` 与 `EXTRACTION_JSON_SCHEMA` 同时加，并决定是否进 `merge.ts` 的 `REVIEWED`；`apply_atlas_document` 与 `review_atlas_change` 的字段白名单也要加。
@@ -435,6 +438,43 @@ Vercel Cron（每分钟）→ /api/cron/event-search（CRON_SECRET）
 **和展会库、Discover 的关系**：Discover 导入的活动由数据库触发器自动加进展会库（迁移 `20261208040000`），活动页右上有 Eventra Library 链接；手工建的活动点「Add to Library」。官方酒店来自三条路：成员手工录入、官网抓取（先读 hotel/housing/accommodation 页）、上传资料审核（`apply_atlas_document` 写入，已有同名酒店不覆盖）。
 
 **公司资料**（迁移 `20261208030000`）：每家公司一份 `company_intelligence`，成员都能读写，`user_id` 是最后修改人；`getCompanyContext()` 读的就是这一份。线索评分没有公司资料时返回 409 并提示去填写，绝不用替代资料。
+
+### 8.6 My Events 历年档案（`/my-events`、`/my-events/[id]`）
+
+单位是展会系列，不是某一届。数据来自一条查询（`lib/api/my-events.ts` 的 `SELECT`）：系列 → 各届 → 公司参与 → 费用、参加人（含住宿）、复盘。
+
+- **汇总都在 `lib/my-events/history.ts`**（`tests/my-events.test.ts` 覆盖）：`editionSummary` / `seriesSummary`。金额一律换成「分」按币种分别相加，不同币种不合并；没填金额的住宿不计入合计并单独提示（未知不是 0）；取消的人不计人数和住宿；每条线索成本只在有线索数、单一币种且没有未知金额时才给。
+- **补录**：`components/my-events/history-dialogs.tsx`（参加人、住宿、复盘）。保存一条 demo 记录会把 `is_demo` 清掉，变成真实记录。**参与方式和费用也在这里编辑**（`components/my-events/participation-dialogs.tsx` 的 `ParticipationDialog` / `CostDialog`，2026-12-19 从展会库搬来）：有记录的年份在 Decision 旁点 Edit、Costs 旁点 Add cost；没记录的年份点「Track this year」。展会库详情页右侧的 `participation-panel.tsx` 现在只读，只显示是否有记录、负责人、费用合计和去 My Events 的链接。
+- **demo 标记**：任何含 `is_demo` 行的届次、展会和合计旁都显示 Demo 徽标和说明条，改界面时不要去掉。
+- **参与方式只有一个事实来源**（迁移 `20261211030000_sync_engagement.sql`）：以 `company_participations.participation_type` 为准，`events.engagement_type` 是它的镜像。活动和参与记录通过 `event_id` 或该届的 `legacy_event_id` 关联；改任一边，触发器把另一边改成对应值（sponsor↔Sponsor、exhibitor↔Exhibit、attendee↔Attend、speaker↔Speaking、watching↔Follow）。规则：declined / withdrawn / not_pursued 在活动上显示 Follow，活动改成 Follow 不会把这三种改回 watching；没标参与方式的活动不会因为进了展会库就被标成 Follow；活动改成参加类型而记录没有负责人时，负责人取操作者（无会话时写 `Not assigned`）；「Add to Library」新建的记录沿用活动已有的参与方式。`align_event_engagement()`（仅 service role）按参与记录修正已有活动，2026-12-11 上线时修正了 16 场。写入后前端用 `refreshEventData` 一并刷新 `['atlas']` 和 `['my-events']`。
+- **导出**（My Events 列表、展会档案页、展会库列表右上角的 Export）：先筛选，可再勾选行；没勾选就导出当前显示的全部，被筛掉的行即使之前勾过也不导出。格式 Excel（`lib/export-file.ts` 的 `downloadWorkbook`）或 Markdown。内容由纯函数生成，`tests/export.test.ts` 覆盖：
+  - My Events → `lib/my-events/export.ts`：Excel 五个工作表（By year、Costs、People、Lodging、Reviews），Markdown 每个展会一节、每年一小节。**默认不含 demo 行**，合计也只按真实行重算；勾「Include demo data」才带上，并逐行标出。
+  - 展会库 → `lib/atlas/export.ts`：只有展会客观信息，不含任何公司参与或费用；只知道月份的日期不写成具体某天。
+  - 新增可导出的列表：用 `lib/export-tables.ts` 的 `Sheet` 描述表格，界面用 `components/export-menu.tsx` 的 `ExportMenu` / `RowCheckbox` / `SelectionBar`。
+- **导入历史**（`/my-events/import`，仅管理员；迁移 `20261211040000_history_import.sql`）：上传公司自己的追踪表（.xlsx / .csv，≤10MB），三步：确认各列含义 → 逐个展会核对 → 写入。
+  - **文件不上传**：`lib/my-events/import-file.ts` 在浏览器里读成单元格网格。只有表头和每列最多 5 个示例值发给 `POST /api/my-events/import/columns`（gpt-4o-mini，提示词在 `lib/my-events/import-prompt.ts`）。**AI 只负责说每一列是什么**，之后所有写入的值都由代码从单元格读出，AI 没有机会改数字、人名或日期。AI 不可用时用 `guessColumns` 按表头猜，界面上每列都能手工改。
+  - **读取规则**（`lib/my-events/import.ts`，`tests/history-import.test.ts` 覆盖）：按「展会名 + 年份」合并多行；年份依次取年份列、开始日期、展会名里的年份、工作表名。金额读不出（TBD、"about 5k"）就是未知并提示，0 不生成费用行；**币种只认写明的 ISO 代码，不从 $ 推断**，没写的由导入人为整个文件选一次。`3/4/2025` 这种分不清月日的日期不采用，只用年份。人数（"3"）不是人名。多行说法不一致时用先出现的并提示。合计列在同时有分项时不导入（避免重复计算），预算列不算费用。
+  - **住宿**：一行只有一个人时才生成该人的住宿记录；多人共用一个酒店金额时记成一条 `Lodging – 酒店名` 费用（分不清是谁的）。
+  - **匹配展会库**（`matchEvent`）：只有名称或别名完全一致才自动选中；相似的只作为建议，必须由人确认。库里有这个展会但没有那一年 → 新增该年届次；库里没有 → 新建展会。年份、参与方式缺失时必须由人填，不默认。
+  - **写入**：RPC `apply_history_import(p_file_name, p_items)`，仅本公司管理员，全有或全无。**不覆盖已有记录**：相同的费用（名称+金额+币种）、已有的人和住宿跳过；已有复盘只填空字段；参与方式与文件不一致时默认保留现有的，勾选才改。有真实数据写入的展会，其 demo 占位行会被删除。每行备注里写明来源（文件名、工作表、行号）。
+  - **撤销**：每次导入记在 `history_imports`，写入的行带 `import_id`。`undo_history_import(p_import)` 删除该次导入新增的费用、人（连同住宿）、复盘，以及因此变空的参与记录和没人动过的新建届次/展会。填进已有复盘的字段和改过的参与方式不会还原。
+  - **文档导入**（同一页面，PDF / Word .docx / txt / md / eml，每个 ≤4MB，一次最多 5 个；表格仍然一次一个、单独核对）：发票、酒店账单、报销单、展后总结、邮件等没有单元格可读，所以走另一条路，但**核对和写入与表格完全相同**。
+    - `POST /api/my-events/import/document`（multipart，仅管理员；自己做登录、管理员和 AI 配额检查，因为 `guardAI` 只收 32KB 的 JSON）：`documentText` 抽文本（最多读前 60,000 字符，超出会提示）→ gpt-4o-mini 严格结构化输出（`lib/my-events/import-document.ts` 的 `DOCUMENT_RESPONSE_SCHEMA` / `buildDocumentPrompt`）→ `verifyDocumentEvents` 逐条核对。**文件不落盘、不入库**，接口只返回读到的内容。多个文档由页面逐个发送（每个算一次 AI 请求），一个失败不影响其余，失败原因列在核对页。
+    - **防编造规则**（`verifyDocumentEvents`，`tests/history-import.test.ts` 覆盖，改代码不得破坏）：模型给的每个值都要带逐字引用；引用必须在原文里；金额必须出现在引用里；日期的日和月必须写在引用里；人名、展会名必须出现在引用里；参与方式必须能从引用的字面读出来（"We exhibited" → exhibitor）；线索数 / 会议数的引用里必须有对应的词；「做得好 / 待改进 / 备注」只能是原文摘录，不能是模型的总结；供应商必须在原文出现过。**币种只认引用里写明的 ISO 代码**，`$` 不算，没写的由导入人统一选。引用里写着 estimate / not yet accepted / proposed / placeholder / budgeted 的金额不是费用。不满足的一律丢弃并计数，界面上按文件显示「N 个值因原文不支持而未采用」。
+    - 年份取自日期、其次展会名引用里的年份、再次模型给出且原文里出现过的年份（这种会提示核对）；都没有就由人填。
+    - **文档没写是哪个展会**（酒店账单、收据、没抬头的发票）：模型不得把内容挂到文中顺带提到的展会上。这类内容进一个「Event not named in 文件名」条目（`ImportEvent.unnamed`）：值照常核对，但**没有展会名、年份和展会日期**（入住日期、发票日期、发票编号里的数字都不是展会的），不能新建成展会库条目，由导入人在核对页选它属于哪个展会、填年份。酒店名被当成展会名的也按这类处理。什么都没核对出来的这类条目直接丢弃。
+    - **从某个展会进入**：档案页右上「Import documents」和每一年卡片上的「Add from a document」（仅管理员）打开 `/my-events/import?event=<series id>&year=<年>`。此时表单多带一个 `event`（展会库名称，一行纯文本），提示词告诉模型「上传人说这份文档是关于这个展会的」，`verifyDocumentEvents(…, assumedEvent)` 把文档没点名的内容归到这个展会。**归属是人定的，值仍然逐条核对；年份仍然不猜**：用页面上选的年份（会标注「是你选的，不是文档里读到的」），或在该行手填。文档里点名的其他展会照常单独成行。
+    - **住宿**：一条住宿要点名一位住客才记到这个人名下。住客的名字可以在 `quote` 里，也可以在单独的 `guest_quote` 里（账单抬头写住客、页脚写合计）；合计同理可以在 `total_quote` 里，但三段引用必须在同一页或相邻页。引用里写了 shared / 另一位同事的名字 → 合住，不归任何人。合住或没点名但有金额的记成 `Lodging – 酒店名` 费用。
+    - **酒店账单不重复计**：同一份文档里若干费用行加起来正好等于某条住宿的合计（房费、税、杂费），这些行就是那张账单的明细，只记合计，并在该展会下提示。名称和金额都相同的行只导入一条（记录本身按「名称+金额+币种」去重，无法区分重复和真的两笔），并提示「列了 N 次」。
+    - **多份文档合并**（`mergeDocumentEvents`）：同一展会同一年在几份文档里的内容合成一个条目；文档对同一展会叫法不同时，凡是能和展会库名称或别名**完全一致**匹配上的，先归到展会库名称下再合并（`underLibraryName`）。**不相加、不调和**：日期、参与方式、线索数、会议数、商机金额各文档不一致时用先读到的，并逐条提示；两份文档里名称和金额相同的费用只算一次；金额相同但名称不同的两条都保留并提示可能是同一笔；同一个人在两份文档里有不同住宿时只导入第一条并提示。每个值的备注里写它自己的文件名、页码和原文。
+    - 核对页每个展会下有「Costs and people to import」（逐项勾掉不该导入的费用或人，住宿跟着人走；表格导入也有）和「What the document says」（每个值和它的原文、文件、页码）。
+    - 已知局限：只是顺带提到的展会（"下一步参加 RSNA"）模型常常不列出来，要手工补；扫描件没有文字层读不了；账单上住客和入住日期不在同一行时，日期常常读不到（留空，不会写错）；模型偶尔把发票收件人当成参会人，靠核对页勾掉。
+  - 还没做：新建展会时上传；公共信息（日期、地点）目前只用于新建届次，不会更新展会库已有届次；两行被人指到同一届时不会合并（数据库端会跳过重复项）。
+- **出差并入档案**（迁移 `20261219010000_trips_join_history.sql`）：
+  - 触发器 `trip_joins_history`：出差申请批准时，把出差人加进该届的参加人名单（关联成员和 `trip_request_id`，角色按出差目的：booth → Booth staff、speaking → Speaker，其余 Attendee）；该届还没有公司记录就新建一条 `attendee`，负责人是出差人。名单里已有同一个人（按成员或同名）就关联到那一行，不重复加。批准后又取消 / 退回 / 撤回的，名单上状态仍是 Planned 的改成 Did not go，已标 Attended 的不动。**任何冲突都不会挡住审批**（同名冲突时名单保持原样）。
+  - 函数 `edition_travel_totals()`：按届、按币种返回本公司已批准出差的笔数、计划金额、已订/已付的实际金额、未定价项数。成员看不到别人的出差申请，所以只给合计，不含出差人和明细。档案页 Costs 下方单独显示一行，**不并入 Total recorded**：出差里的酒店可能同时被手工录成住宿，并进去会重复计算。
+- 没做的：出差金额并入合计（要先解决与手工住宿记录的重复）。
+- `npm run db:types` 在 Windows 上会失败并把 `src/types/database.ts` 清空（找不到 `supabase` 命令）；用 `npx supabase gen types typescript --linked --schema public` 先写到临时文件再覆盖。
 
 ---
 
@@ -568,7 +608,7 @@ export async function POST(request: NextRequest) {
 - 首页演示视频与营销数字是占位。
 
 **未完成**
-- 应用内成员邀请/管理、角色管理界面（目前只能 SQL）。
+- 邀请邮件（成员管理界面已有，但要对方先注册）。
 - 线索编辑与删除入口；活动内新增/移除线索。
 - 真实发信与送达追踪、邮件通知、通知中心。
 - 多工作区、OAuth/2FA。

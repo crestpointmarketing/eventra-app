@@ -375,7 +375,7 @@ export default function AtlasEditionPage({ params }: { params: Promise<{ id: str
                 </div>
 
                 <aside className="space-y-6">
-                    <ParticipationPanel editionId={edition.id} participation={participation} eventId={edition.legacy_event_id} />
+                    <ParticipationPanel editionId={edition.id} seriesId={series.id} participation={participation} eventId={edition.legacy_event_id} />
                     <section aria-labelledby="contacts" className="space-y-3 rounded-2xl border border-border bg-card p-5">
                         <h2 id="contacts" className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Organizer contacts</h2>
                         {data.contacts.length === 0 ? (
